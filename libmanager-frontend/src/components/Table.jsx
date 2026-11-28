@@ -6,7 +6,7 @@ import { AdminIconButton } from './AdminIconButton';
 /**
  * Component hiển thị Status Badge theo chuẩn thiết kế LibManager
  */
-export const StatusBadge = ({ status, type = 'neutral' }) => {
+export const StatusBadge = ({ status, type = 'neutral', truncate = true }) => {
   const styles = {
     success: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     warning: 'bg-amber-50 text-amber-700 border-amber-200',
@@ -25,9 +25,9 @@ export const StatusBadge = ({ status, type = 'neutral' }) => {
   const currentDot = dotStyles[type] || dotStyles.neutral;
 
   return (
-    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border select-none ${currentStyle}`}>
-      <span className={`w-1.5 h-1.5 rounded-full ${currentDot}`} />
-      {status}
+    <span className={`inline-flex max-w-full items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border select-none whitespace-nowrap ${currentStyle}`}>
+      <span className={`w-1.5 h-1.5 shrink-0 rounded-full ${currentDot}`} />
+      <span className={truncate ? 'truncate' : 'shrink-0'}>{status}</span>
     </span>
   );
 };
@@ -65,6 +65,8 @@ export const Table = ({
   totalPages: controlledTotalPages,
   totalItems,
   onPageChange,
+  /** min-width bảng khi dùng width % (table-fixed); tăng nếu cột nhiều/header dài */
+  minTableWidth = '60.5rem',
 }) => {
   const isServerPaging = typeof onPageChange === 'function'
     && controlledTotalPages !== undefined
@@ -105,6 +107,7 @@ export const Table = ({
 
   // Số lượng cột đang hiển thị
   const totalColumns = isCustomColumns ? columns.length : 7;
+  const hasFixedWidths = isCustomColumns && columns.some((col) => col.width);
 
   // Lấy key cho từng row
   const getRowKey = (row, index) => {
@@ -130,7 +133,17 @@ export const Table = ({
 
       {/* Table responsive container */}
       <div className="w-full overflow-x-auto scrollbar-thin scrollbar-thumb-slate-200">
-        <table className="w-full text-left border-collapse">
+        <table
+          className={`w-full text-left border-collapse ${hasFixedWidths ? 'table-fixed' : ''}`}
+          style={hasFixedWidths ? { minWidth: minTableWidth } : undefined}
+        >
+          {hasFixedWidths && (
+            <colgroup>
+              {columns.map((col, idx) => (
+                <col key={col.key || idx} style={col.width ? { width: col.width } : undefined} />
+              ))}
+            </colgroup>
+          )}
           {/* Header Row */}
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50">
@@ -141,7 +154,8 @@ export const Table = ({
                     <th
                       key={col.key || idx}
                       scope="col"
-                      className={`py-3 px-4 text-xs font-medium text-slate-500 uppercase tracking-wider ${alignClass}`}
+                      title={col.headerTitle || (typeof col.header === 'string' ? col.header : undefined)}
+                      className={`min-w-0 py-3 pl-3 pr-3 sm:pl-4 sm:pr-4 text-[11px] sm:text-xs font-medium text-slate-500 uppercase tracking-wide leading-snug break-words ${alignClass} ${col.headerClassName || ''}`}
                     >
                       {col.header}
                     </th>
@@ -201,7 +215,12 @@ export const Table = ({
                         const alignClass = col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left';
                         const cellValue = row[col.key];
                         return (
-                          <td key={col.key || colIdx} className={`py-3 px-4 text-sm text-slate-700 border-b border-slate-100 align-middle ${alignClass}`}>
+                          <td
+                            key={col.key || colIdx}
+                            className={`min-w-0 py-3 pl-3 pr-3 sm:pl-4 sm:pr-4 text-sm text-slate-700 border-b border-slate-100 align-middle ${alignClass} ${
+                              hasFixedWidths && !col.noClip ? 'overflow-hidden' : 'overflow-visible'
+                            } ${col.cellClassName || ''}`}
+                          >
                             {col.render ? col.render(cellValue, row, rowIndex) : cellValue}
                           </td>
                         );
@@ -298,16 +317,13 @@ export const Table = ({
         </table>
       </div>
 
-      {/* Table Footer */}
+      {/* Table Footer — nằm ngoài vùng cuộn bảng để không bị cắt trên màn hẹp */}
       {pagination && totalPages > 1 ? (
-        <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between bg-white rounded-b-2xl">
+        <div className="px-4 py-3 border-t border-slate-100 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
           <span className="text-sm text-slate-500">
-            Trang <strong className="font-semibold text-slate-700">{currentPage}</strong> / {totalPages}
-            {isServerPaging && (
-              <span className="text-slate-400"> · {totalCount} bản ghi</span>
-            )}
+            Hiển thị <strong>{displayData.length}</strong> trên <strong>{totalCount}</strong> bản ghi
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <Button
               variant="outline"
               size="sm"
@@ -316,9 +332,8 @@ export const Table = ({
             >
               Trước
             </Button>
-            <div className="flex items-center px-2 gap-1">
+            <div className="flex flex-wrap items-center px-2 gap-1">
               {Array.from({ length: Math.min(totalPages, 7) }).map((_, idx) => {
-                // Hiển thị tối đa 7 nút trang quanh trang hiện tại khi totalPages lớn
                 let pageNum = idx + 1;
                 if (totalPages > 7) {
                   const start = Math.min(Math.max(1, currentPage - 3), totalPages - 6);
@@ -351,7 +366,7 @@ export const Table = ({
           </div>
         </div>
       ) : (
-        <div className="px-4 py-3 bg-slate-50/70 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+        <div className="px-4 py-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-500">
           <span>Hiển thị <strong>{displayData.length}</strong> trên <strong>{totalCount}</strong> bản ghi</span>
           {footerNote && <span className="font-medium text-slate-400">{footerNote}</span>}
         </div>

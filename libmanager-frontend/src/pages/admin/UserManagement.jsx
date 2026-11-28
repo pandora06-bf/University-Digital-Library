@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Users, Search, Plus, Lock, Unlock, KeyRound, Pencil, Eye,
-  UserX, ShieldAlert, GraduationCap, Upload, Receipt,
+  UserX, ShieldAlert, GraduationCap, Upload,
 } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { Table, StatusBadge } from '../../components/Table';
@@ -29,6 +28,7 @@ const roleLabelVi = (role) =>
 
 const EMPTY_FORM = {
   user_code: '',
+  username: '',
   full_name: '',
   email: '',
   phone_number: '',
@@ -40,7 +40,8 @@ function mapApiUser(u) {
   return {
     // BE reset-password cần Account.id (int), không phải user_code
     account_id: u.account_id ?? u.account?.id ?? (Number.isInteger(u.id) ? u.id : null),
-    user_code: u.user_code || u.student_id || u.username || u.id,
+    user_code: u.user_code || u.student_id || u.id,
+    username: u.username || u.account?.username || '',
     full_name: u.full_name || u.name || '',
     email: u.email || '',
     phone_number: u.phone_number || u.phone || '',
@@ -54,7 +55,6 @@ function mapApiUser(u) {
 }
 
 export default function UserManagement() {
-  const navigate = useNavigate();
   const { toast, showToast, hideToast } = useToast();
   const [apiError, setApiError] = useState('');
   const [totalCount, setTotalCount] = useState(0);
@@ -76,6 +76,8 @@ export default function UserManagement() {
   const [lockTarget, setLockTarget] = useState(null);
   const [lockReason, setLockReason] = useState('');
   const [lockReasonError, setLockReasonError] = useState('');
+  const [resetTarget, setResetTarget] = useState(null);
+  const [resetting, setResetting] = useState(false);
   const [tempPassword, setTempPassword] = useState(null);
   const [detailRow, setDetailRow] = useState(null);
   const [importing, setImporting] = useState(false);
@@ -91,29 +93,18 @@ export default function UserManagement() {
     return () => clearTimeout(t);
   }, [searchTerm]);
 
-  /** Tổng SV / khóa / công nợ trên toàn DB — không đếm theo trang (trang 1 toàn GV nên trước đây = 0). */
+  /** Tổng SV / khóa / công nợ — dùng filter BE + total, không quét toàn bộ trang. */
   const fetchStats = useCallback(async () => {
     try {
-      const [{ data: studentPage }, { data: first }] = await Promise.all([
+      const [{ data: students }, { data: locked }, { data: debt }] = await Promise.all([
         axiosInstance.get('/api/admin/users', { params: { role: 'STUDENT', page: 1, page_size: 1 } }),
-        axiosInstance.get('/api/admin/users', { params: { page: 1, page_size: 100 } }),
+        axiosInstance.get('/api/admin/users', { params: { locked: true, page: 1, page_size: 1 } }),
+        axiosInstance.get('/api/admin/users', { params: { has_debt: true, page: 1, page_size: 1 } }),
       ]);
-      const total = Number(first?.total || 0);
-      const pages = Math.max(1, Math.ceil(total / 100));
-      let items = [...(first?.items || [])];
-      if (pages > 1) {
-        const rest = await Promise.all(
-          Array.from({ length: pages - 1 }, (_, i) =>
-            axiosInstance.get('/api/admin/users', { params: { page: i + 2, page_size: 100 } })
-          )
-        );
-        for (const res of rest) items = items.concat(res.data?.items || []);
-      }
-      const mapped = items.map(mapApiUser);
       setStats({
-        students: Number(studentPage?.total || 0),
-        locked: mapped.filter((u) => u.is_locked).length,
-        debt: mapped.filter((u) => Number(u.total_fines) > 0).length,
+        students: Number(students?.total || 0),
+        locked: Number(locked?.total || 0),
+        debt: Number(debt?.total || 0),
       });
     } catch {
       /* giữ stats cũ nếu lỗi */
@@ -179,6 +170,7 @@ export default function UserManagement() {
     setEditing(row);
     setForm({
       user_code: row.user_code,
+      username: row.username || '',
       full_name: row.full_name,
       email: row.email || '',
       phone_number: row.phone_number || '',
@@ -197,11 +189,16 @@ export default function UserManagement() {
     const phone = form.phone_number.trim();
     const dept = form.department.trim();
 
-    // MSSV/mã: chữ số hoặc chữ+số, 3–20 ký tự (vd 50214569, GV001)
-    if (!code) err.user_code = 'MSSV / mã bắt buộc';
-    else if (!/^[A-Za-z0-9_-]{3,20}$/.test(code)) {
-      err.user_code = 'Mã 3–20 ký tự (chữ/số/_/-), không khoảng trắng.';
+    // Khớp BE: user_code 3–50; username tùy chọn [A-Za-z0-9_.-]
+    if (!code) err.user_code = 'Mã bạn đọc bắt buộc';
+    else if (!/^[A-Za-z0-9_-]{3,50}$/.test(code)) {
+      err.user_code = 'Mã 3–50 ký tự (chữ/số/_/-), không khoảng trắng.';
     }
+    const username = (form.username || '').trim();
+    if (!editing && username && !/^[A-Za-z0-9_.-]{3,50}$/.test(username)) {
+      err.username = 'Username 3–50 ký tự (chữ/số/._-), hoặc để trống để hệ thống tự tạo.';
+    }
+
 
     // Họ tên: ≥ 2 từ, chỉ chữ cái + khoảng trắng (có dấu tiếng Việt)
     if (!name) err.full_name = 'Họ tên bắt buộc';
@@ -247,6 +244,8 @@ export default function UserManagement() {
       department: form.department.trim(),
       role: form.role,
     };
+    const username = (form.username || '').trim();
+    if (!editing && username) payload.username = username;
 
     try {
       if (editing) {
@@ -315,19 +314,27 @@ export default function UserManagement() {
     }
   };
 
-  const handleResetPassword = async (row) => {
+  const confirmResetPassword = async () => {
+    if (!resetTarget || resetting) return;
+    const row = resetTarget;
+    const accountId = row.account_id;
+    if (accountId == null) {
+      showToast('Thiếu Account.id, không thể reset mật khẩu.', 'error');
+      setResetTarget(null);
+      return;
+    }
+    setResetting(true);
     try {
-      const accountId = row.account_id;
-      if (accountId == null) {
-        showToast('Thiếu Account.id, không thể reset mật khẩu.', 'error');
-        return;
-      }
       const { data } = await axiosInstance.post(`/api/admin/users/${accountId}/reset-password`);
       const temp = data?.temporary_password;
+      setResetTarget(null);
       if (temp) setTempPassword({ user_code: row.user_code, password: temp });
       showToast('Đã cấp mật khẩu tạm.', 'success');
     } catch (error) {
       showToast(getApiErrorMessage(error, 'Không đặt lại mật khẩu.'), 'error');
+      setResetTarget(null);
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -374,7 +381,8 @@ export default function UserManagement() {
   const columns = [
     {
       key: 'user_code',
-      header: 'MSSV / Mã',
+      header: 'Mã bạn đọc',
+      width: '14%',
       render: (val) => (
         <span className="font-mono font-bold text-indigo-600 block bg-indigo-50/70 px-2 py-1 rounded w-fit text-xs">
           {val}
@@ -384,8 +392,9 @@ export default function UserManagement() {
     {
       key: 'full_name',
       header: 'Họ tên & Email',
+      width: '21%',
       render: (val, row) => (
-        <div className="min-w-[180px] max-w-xs">
+        <div className="min-w-0 w-full">
           <p className="font-bold text-slate-800 text-sm truncate" title={val}>{val}</p>
           <p className="text-[11px] text-slate-400 truncate">{row.email}</p>
         </div>
@@ -394,11 +403,14 @@ export default function UserManagement() {
     {
       key: 'role',
       header: 'Vai trò',
+      width: '14%',
+      noClip: true,
       render: (val) => {
         const role = String(val || '').toUpperCase();
         return (
           <StatusBadge
             status={roleLabelVi(role)}
+            truncate={false}
             type={
               role === 'ADMIN' || role === 'LIBRARIAN'
                 ? 'warning'
@@ -413,8 +425,9 @@ export default function UserManagement() {
     {
       key: 'department',
       header: 'Khoa / Ngành',
+      width: '16%',
       render: (val) => (
-        <span className="text-sm font-medium text-slate-600 block max-w-[160px] truncate" title={val || undefined}>
+        <span className="text-sm text-slate-700 block min-w-0 truncate" title={val || undefined}>
           {val || '—'}
         </span>
       ),
@@ -422,6 +435,8 @@ export default function UserManagement() {
     {
       key: 'is_locked',
       header: 'Trạng thái',
+      width: '16%',
+      noClip: true,
       render: (val, row) => (
         <div className="flex items-center gap-2 min-w-0 whitespace-nowrap">
           <StatusBadge status={val ? 'Đã khóa' : 'Hoạt động'} type={val ? 'danger' : 'success'} />
@@ -436,9 +451,13 @@ export default function UserManagement() {
     {
       key: 'actions',
       header: 'Thao tác',
+      width: '19%',
+      noClip: true,
       align: 'right',
+      cellClassName: '!pr-5 sm:!pr-6',
+      headerClassName: '!pr-5 sm:!pr-6',
       render: (_, row) => (
-        <div className="inline-flex items-center justify-end gap-1.5 min-w-[140px] whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
           <AdminIconButton
             onClick={() => setDetailRow(row)}
             className={`${iconBtn} bg-indigo-50 text-indigo-600 hover:bg-indigo-100`}
@@ -469,7 +488,7 @@ export default function UserManagement() {
             {row.is_locked ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
           </AdminIconButton>
           <AdminIconButton
-            onClick={() => handleResetPassword(row)}
+            onClick={() => setResetTarget(row)}
             className={`${iconBtn} bg-amber-50 text-amber-600 hover:bg-amber-100`}
             title="Đặt lại mật khẩu"
           >
@@ -489,17 +508,10 @@ export default function UserManagement() {
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-bold text-slate-800">Quản lý Người dùng</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Danh sách, thêm, sửa, khóa và đặt lại mật khẩu tài khoản bạn đọc / thủ thư.
+            Thêm từng tài khoản hoặc Import CSV/XLSX; sửa, khóa và đặt lại mật khẩu.
           </p>
         </div>
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-3 shrink-0 ml-auto">
-          <Button
-            variant="outline"
-            icon={<Receipt className="w-4 h-4" />}
-            onClick={() => navigate('/admin/fines')}
-          >
-            Thu phạt &amp; Công nợ
-          </Button>
           <Button
             variant="outline"
             icon={<Upload className="w-4 h-4" />}
@@ -623,7 +635,7 @@ export default function UserManagement() {
             <div className="min-w-0 flex-1">
               <Input
                 type="text"
-                placeholder="Tìm MSSV, họ tên, email…"
+                placeholder="Tìm mã, họ tên, email…"
                 leftIcon={<Search className="w-4 h-4" />}
                 className="!h-10 !rounded-lg placeholder:font-sans"
                 value={searchTerm}
@@ -637,7 +649,7 @@ export default function UserManagement() {
                     showToast(
                       q
                         ? `Đang tra cứu «${q}».`
-                        : 'Nhập MSSV/họ tên rồi bấm Tra cứu (hoặc để trống để xem tất cả).',
+                        : 'Nhập mã/họ tên rồi bấm Tra cứu (hoặc để trống để xem tất cả).',
                       q ? 'success' : 'warning'
                     );
                   }
@@ -656,7 +668,7 @@ export default function UserManagement() {
                 showToast(
                   q
                     ? `Đang tra cứu «${q}».`
-                    : 'Nhập MSSV/họ tên rồi bấm Tra cứu (hoặc để trống để xem tất cả).',
+                    : 'Nhập mã/họ tên rồi bấm Tra cứu (hoặc để trống để xem tất cả).',
                   q ? 'success' : 'warning'
                 );
               }}
@@ -727,20 +739,37 @@ export default function UserManagement() {
       >
         <div className="space-y-3">
           <Input
-            label="MSSV / Mã"
+            label="Mã bạn đọc"
+            required
             value={form.user_code}
             disabled={Boolean(editing)}
             error={formErrors.user_code}
+            helperText={
+              !editing && !formErrors.user_code
+                ? 'MSSV / mã GV / mã thủ thư — 3–50 ký tự (chữ/số/_/-)'
+                : undefined
+            }
             onChange={(e) => setForm((f) => ({ ...f, user_code: e.target.value }))}
           />
+          {!editing && (
+            <Input
+              label="Username đăng nhập (tuỳ chọn)"
+              value={form.username}
+              error={formErrors.username}
+              helperText={!formErrors.username ? 'Để trống → hệ thống tạo sv{mã}. VD: 52400001' : undefined}
+              onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
+            />
+          )}
           <Input
             label="Họ tên"
+            required
             value={form.full_name}
             error={formErrors.full_name}
             onChange={(e) => setForm((f) => ({ ...f, full_name: e.target.value }))}
           />
           <Input
             label="Email"
+            required
             value={form.email}
             error={formErrors.email}
             onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
@@ -754,17 +783,20 @@ export default function UserManagement() {
             />
             <Input
               label="Khoa / ngành"
+              required
               value={form.department}
               error={formErrors.department}
               onChange={(e) => setForm((f) => ({ ...f, department: e.target.value }))}
             />
           </div>
           <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-            Vai trò
+            <span>Vai trò</span>
+            <span className="text-rose-500 ml-1" aria-hidden="true">*</span>
             <select
               className="mt-1 w-full h-10 px-3 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
               value={form.role}
               onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}
+              required
             >
               <option value="STUDENT">Sinh viên</option>
               <option value="LECTURER">Giảng viên</option>
@@ -841,6 +873,38 @@ export default function UserManagement() {
             Hủy
           </Button>
           <Button variant="primary" onClick={confirmLockToggle}>Xác nhận</Button>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(resetTarget)}
+        onClose={() => {
+          if (resetting) return;
+          setResetTarget(null);
+        }}
+        title="Cấp mật khẩu tạm mới?"
+      >
+        <p className="text-sm text-slate-600">
+          Tài khoản{' '}
+          <span className="font-semibold text-slate-800">{resetTarget?.full_name}</span>{' '}
+          <span className="font-mono text-xs text-indigo-600">({resetTarget?.user_code})</span>
+          .
+        </p>
+        <p className="text-sm text-amber-800 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2 mt-3">
+          Mật khẩu hiện tại sẽ <strong>không đăng nhập được ngay</strong>. Mật khẩu tạm mới chỉ hiện
+          một lần trên màn hình và gửi email (mật khẩu mới) cho người dùng.
+        </p>
+        <div className="flex justify-end gap-2 mt-4 pt-3 border-t border-slate-100">
+          <Button
+            variant="outline"
+            disabled={resetting}
+            onClick={() => setResetTarget(null)}
+          >
+            Hủy
+          </Button>
+          <Button variant="primary" disabled={resetting} onClick={confirmResetPassword}>
+            {resetting ? 'Đang cấp…' : 'Xác nhận cấp mật khẩu tạm'}
+          </Button>
         </div>
       </Modal>
 
@@ -942,7 +1006,7 @@ export default function UserManagement() {
           <>
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
               {[
-                ['MSSV / Mã', detailRow.user_code],
+                ['Mã bạn đọc', detailRow.user_code],
                 ['Họ tên', detailRow.full_name],
                 ['Email', detailRow.email],
                 ['SĐT', detailRow.phone_number || '—'],

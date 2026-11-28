@@ -9,7 +9,7 @@ const CORS_HEADERS = {
 test.describe('Pay Fine Flow (Quản lý và thu nợ / phí phạt tại quầy)', () => {
   test.beforeEach(async ({ page, context }) => {
     await context.clearCookies();
-    await page.route(/\/api\/auth\/login/, async (route) => {
+    await page.route('**/api/auth/login', async (route) => {
       if (route.request().method() === 'OPTIONS') {
         return route.fulfill({ status: 204, headers: CORS_HEADERS });
       }
@@ -25,6 +25,18 @@ test.describe('Pay Fine Flow (Quản lý và thu nợ / phí phạt tại quầy
       });
     });
 
+    await page.route('**/api/auth/me', async (route) => {
+      if (route.request().method() === 'OPTIONS') {
+        return route.fulfill({ status: 204, headers: CORS_HEADERS });
+      }
+      await route.fulfill({
+        status: 200,
+        headers: CORS_HEADERS,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 101, username: 'admin', role: 'ADMIN' }),
+      });
+    });
+
     await page.route(/\/api\/admin\/fines\/lookup/, async (route) => {
       if (route.request().method() === 'OPTIONS') {
         return route.fulfill({ status: 204, headers: CORS_HEADERS });
@@ -34,7 +46,7 @@ test.describe('Pay Fine Flow (Quản lý và thu nợ / phí phạt tại quầy
         headers: CORS_HEADERS,
         contentType: 'application/json',
         body: JSON.stringify({
-          user_code: 'SV-DEMO-001',
+          user_code: '52400001',
           full_name: 'Nguyễn Văn Đạt',
           total_fines: 50000,
           fines: [
@@ -77,10 +89,10 @@ test.describe('Pay Fine Flow (Quản lý và thu nợ / phí phạt tại quầy
     await finesNavLink.click();
     await expect(page.getByRole('heading', { name: /Quản lý Thu phạt & Công nợ/i })).toBeVisible({ timeout: 10000 });
 
-    // 1. Tra cứu MSSV có nợ phạt (Enter hoặc nút Tra cứu)
-    const searchInput = page.getByPlaceholder(/Nhập MSSV/i);
+    // 1. Tra cứu mã bạn đọc có nợ phạt (Enter hoặc nút Tra cứu)
+    const searchInput = page.getByPlaceholder(/Nhập mã bạn đọc/i);
     await expect(searchInput).toBeVisible();
-    await searchInput.fill('SV-DEMO-001');
+    await searchInput.fill('52400001');
     await searchInput.press('Enter');
 
     // 2. Chờ kết quả lookup — nút Thu tiền trong bảng (không dùng getByText Chưa thu: trùng option filter)

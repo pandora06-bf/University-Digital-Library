@@ -23,7 +23,6 @@ const mapRoom = (r) => ({
   floor: r.floor || '',
   capacity: Number(r.capacity) || 0,
   slot_price: Number(r.price_per_slot ?? r.slot_price) || 0,
-  room_type: r.room_type || '',
   is_active: Boolean(r.is_active),
 });
 
@@ -164,8 +163,9 @@ export default function RoomManagement() {
     {
       key: 'name',
       header: 'Phòng',
+      width: '32%',
       render: (val, row) => (
-        <div className="min-w-0 max-w-[220px]">
+        <div className="min-w-0 w-full">
           <p className="font-semibold text-slate-800 truncate" title={val}>{val}</p>
           <p className="text-xs text-slate-500 truncate">{row.floor || '—'}</p>
         </div>
@@ -174,17 +174,21 @@ export default function RoomManagement() {
     {
       key: 'capacity',
       header: 'Sức chứa',
+      width: '14%',
       render: (val) => <span className="font-medium">{val} chỗ</span>,
     },
     {
       key: 'slot_price',
       header: 'Giá / khung 2h',
+      width: '18%',
       align: 'right',
       render: (val) => <span className="font-semibold text-slate-800">{formatVND(val)}</span>,
     },
     {
       key: 'is_active',
       header: 'Trạng thái',
+      width: '16%',
+      noClip: true,
       render: (val) => (
         <StatusBadge status={val ? 'Hoạt động' : 'Ngừng dùng'} type={val ? 'success' : 'neutral'} />
       ),
@@ -192,6 +196,8 @@ export default function RoomManagement() {
     {
       key: 'actions',
       header: 'Thao tác',
+      width: '20%',
+      noClip: true,
       align: 'right',
       render: (_, row) => (
         <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
@@ -310,6 +316,8 @@ export default function RoomManagement() {
       <Table
         columns={columns}
         data={filtered}
+        pagination
+        itemsPerPage={10}
         emptyMessage={loading ? 'Đang tải danh mục phòng…' : 'Không có phòng phù hợp.'}
       />
 
@@ -321,18 +329,20 @@ export default function RoomManagement() {
         <div className="space-y-4">
           <Input
             label="Tên phòng"
+            required
             value={form.name}
             error={errors.name}
             onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
           />
           <Input
-            label="Tầng / khu"
+            label="Tầng"
             value={form.floor}
             onChange={(e) => setForm((f) => ({ ...f, floor: e.target.value }))}
           />
           <div className="grid grid-cols-2 gap-3">
             <Input
               label="Sức chứa"
+              required
               type="number"
               min={1}
               value={form.capacity}
@@ -341,6 +351,7 @@ export default function RoomManagement() {
             />
             <Input
               label="Giá / khung 2 giờ (₫)"
+              required
               type="number"
               min={1}
               value={form.slot_price}

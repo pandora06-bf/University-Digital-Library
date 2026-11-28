@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { BookOpen, Search, Home, Layers, BookmarkCheck, LogOut, Menu, X, CalendarDays, UserRound } from 'lucide-react';
+import { Search, Home, Layers, BookmarkCheck, LogOut, Menu, X, CalendarDays, UserRound } from 'lucide-react';
 import { getCurrentUser } from '../mocks/auth';
+import BrandMark from '../components/BrandMark';
+import HeaderAccount from '../components/user/HeaderAccount';
+import { SHOW_UI_KIT } from '../utils/featureFlags';
 import { logout } from '../services/authService';
 import { loginPathFor } from '../utils/loginRedirect';
 import { Button } from '../components/Button';
@@ -53,12 +56,11 @@ export default function UserLayout() {
             title="Về trang chủ Thư viện"
             className="flex items-center gap-3 shrink-0 focus:outline-none focus:ring-2 focus:ring-indigo-500 rounded-xl p-1 cursor-pointer hover:opacity-95 transition-opacity group"
           >
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-[#312E81] via-[#4F46E5] to-[#0E7490] flex items-center justify-center text-white shadow-md shadow-indigo-500/20 group-hover:scale-105 transition-transform">
-              <BookOpen className="w-5 h-5 sm:w-6 sm:h-6" />
-            </div>
+            {/* Logo phương án B "Dấu trang chữ L" (Figma: LibManager – Logo mới) */}
+            <BrandMark className="w-10 h-10 sm:w-12 sm:h-12 shrink-0 rounded-[30%] shadow-md shadow-indigo-500/20 group-hover:scale-105 transition-transform" />
             <div>
-              <span className="text-xl sm:text-2xl font-bold bg-gradient-to-r from-[#312E81] to-[#4F46E5] bg-clip-text text-transparent">
-                LibManager
+              <span className="text-xl sm:text-2xl font-bold tracking-tight text-[#172033]">
+                Lib<span className="text-[#4F46E5]">Manager</span>
               </span>
               <p className="text-[11px] font-medium text-[#5B6B82] hidden sm:block">
                 Cổng Thư viện Số TDTU
@@ -101,8 +103,8 @@ export default function UserLayout() {
 
           {/* User Profile & Actions */}
           <div className="flex items-center gap-3">
-            {/* Link trang Dev UI-Kit nếu ở môi trường DEV */}
-            {import.meta.env.DEV && (
+            {/* Link trang Dev UI-Kit — ẩn mặc định, bật bằng VITE_SHOW_UI_KIT=true */}
+            {SHOW_UI_KIT && (
               <NavLink
                 to="/dev/ui-kit"
                 className="hidden xl:inline-flex items-center px-2.5 py-1 bg-amber-50 border border-amber-200 text-amber-800 rounded-lg text-xs font-semibold hover:bg-amber-100 transition-colors"
@@ -113,11 +115,7 @@ export default function UserLayout() {
 
             {user ? (
               <div className="flex items-center gap-3 pl-2 sm:border-l border-slate-200">
-                <NavLink to={user.role === 'admin' ? '/admin' : '/account'} title="Thông tin người dùng"
-                  className="hidden sm:flex flex-col text-right rounded-lg px-1 hover:bg-slate-50">
-                  <span className="text-sm font-semibold text-slate-900 line-clamp-1">{user.name}</span>
-                  <span className="text-xs text-slate-500">{user.role === 'admin' ? 'Thủ thư / Quản trị viên' : 'Độc giả'}</span>
-                </NavLink>
+                <HeaderAccount user={user} />
                 <Button
                   variant="ghost"
                   size="sm"
@@ -185,7 +183,7 @@ export default function UserLayout() {
                   </NavLink>
                 );
               })}
-              {import.meta.env.DEV && (
+              {SHOW_UI_KIT && (
                 <NavLink
                   to="/dev/ui-kit"
                   onClick={() => setMobileMenuOpen(false)}

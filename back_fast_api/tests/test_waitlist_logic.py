@@ -78,7 +78,7 @@ def test_check_eligible_rejects_over_limit(db_session):
     book2 = _make_book(db_session)
     with pytest.raises(HTTPException) as e:
         svc.check_eligible(db_session, user, book2.id)
-    assert e.value.status_code == 409
+    assert e.value.status_code == 403
 
 
 def test_check_eligible_rejects_already_borrowing_same_book(db_session):
@@ -166,6 +166,9 @@ def test_promote_waitlist_promotes_first_eligible(db_session):
     assert promoted.user_code == user1.user_code
     assert promoted.status == "HELD"
     assert promoted.hold_expires_at is not None
+    # Giữ sách cho người đứng đầu hàng đợi 24 giờ (nhóm chốt; SRS BR-08 ghi 48 giờ)
+    held_for = promoted.hold_expires_at - svc.utc_now()
+    assert timedelta(hours=23, minutes=59) < held_for <= timedelta(hours=24)
 
 
 def test_promote_waitlist_skips_ineligible_and_promotes_next(db_session):

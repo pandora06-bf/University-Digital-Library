@@ -35,14 +35,28 @@ def context_base(user_name):
             "pickup_url": site_url("my-books?tab=waitlist"), "wallet_url": site_url("wallet")}
 
 def render_template(template, **context):
-    allowed = {"receipt.html", "due_reminder.html", "hold_24h.html", "top_up.html", "room_booking.html", "incident.html", "topup_confirmed.html", "fine_paid.html", "temporary_password.html"}
+    allowed = {"receipt.html", "due_reminder.html", "hold_notice.html", "top_up.html", "room_booking.html", "incident.html", "topup_confirmed.html", "fine_paid.html", "temporary_password.html", "overdue_notice.html"}
     if template not in allowed:
         raise ValueError("Mẫu email không được hỗ trợ")
     return environment.get_template(template).render(**context)
 
+def is_deliverable(recipient):
+    """Địa chỉ có gửi được không (cùng quy tắc EmailStr của fastapi_mail). Tài khoản mẫu dùng @library.local:
+    .local là tên miền dành riêng nên không bao giờ nhận thư; bỏ qua êm thay vì in traceback mỗi lần gửi."""
+    from email_validator import EmailNotValidError, validate_email
+    try:
+        validate_email(recipient, check_deliverability=False)
+        return True
+    except EmailNotValidError:
+        return False
+
+
 async def send_html(recipient, subject, template, context):
     if not recipient or not recipient.strip():
         log.info("Skip %s: user has no email", template)
+        return False
+    if not is_deliverable(recipient.strip()):
+        log.info("Skip %s: address cannot receive mail (%s)", template, recipient.strip().rsplit("@", 1)[-1])
         return False
     from app.core.config import Settings
 
@@ -93,11 +107,22 @@ def send_reminder(recipient, user_name, book_title, loan_id, due_date):
     context.update(book_title=book_title, loan_code=f"PM-{loan_id}", due_date=local_date(due_date))
     return send_sync(recipient, "Thư viện - Nhắc hạn trả sách", "due_reminder.html", context)
 
+def vnd(amount):
+    return f"{int(amount):,}".replace(",", ".") + " VNĐ"
+
+
+def send_overdue_notice(recipient, user_name, book_title, loan_id, due_date, overdue_days, fine_amount, fine_rate):
+    """SRS UC12: cảnh báo ngày đầu tiên phiếu mượn chuyển sang quá hạn."""
+    context = context_base(user_name)
+    context.update(book_title=book_title, loan_code=f"PM-{loan_id}", due_date=local_date(due_date),
+                   overdue_days=overdue_days, fine_amount=vnd(fine_amount), fine_rate=vnd(fine_rate))
+    return send_sync(recipient, "Thư viện - Cảnh báo sách quá hạn trả", "overdue_notice.html", context)
+
 def send_hold(recipient, user_name, book_title, hold_id, expires_at):
     context = context_base(user_name)
     context.update(book_title=book_title, hold_code=f"GC-{hold_id}", pickup_deadline=local_date(expires_at),
                    pickup_location=os.getenv("PICKUP_LOCATION", "Quầy mượn trả thư viện"))
-    return send_sync(recipient, "Thư viện - Sách đã được giữ trong 24 giờ", "hold_24h.html", context)
+    return send_sync(recipient, "Thư viện - Sách đã được giữ cho bạn trong 24 giờ", "hold_notice.html", context)
 
 
 def send_room_booking(recipient, user_name, booking_id, room_name, date, slot):

@@ -8,7 +8,6 @@ import {
   Files, 
   Search, 
   LogOut,
-  BookOpen,
   ChevronRight,
   X,
   Menu,
@@ -22,18 +21,19 @@ import {
 // Icon outline stroke giống Users (multi-shape Lucide)
 const SEARCH_SUGGESTIONS = [
   { label: 'Quản lý Danh mục Sách', desc: 'Quản lý đầu sách và thể loại', path: '/admin/catalog', icon: <Library className="w-4 h-4" strokeWidth={2} /> },
-  { label: 'Quản lý eBook / PDF', desc: 'Tài liệu số, PDF và xem trước', path: '/admin/ebooks', icon: <Files className="w-4 h-4" strokeWidth={2} /> },
   { label: 'Quản lý Tồn kho', desc: 'Bản sao vật lý, vị trí kệ', path: '/admin/inventory', icon: <Archive className="w-4 h-4" strokeWidth={2} /> },
   { label: 'Quản lý Mượn / Trả', desc: 'Quầy giao dịch thủ thư', path: '/admin/loans', icon: <ArrowLeftRight className="w-4 h-4" strokeWidth={2} /> },
+  { label: 'Quản lý eBook / PDF', desc: 'Tài liệu số, PDF và xem trước', path: '/admin/ebooks', icon: <Files className="w-4 h-4" strokeWidth={2} /> },
   { label: 'Thu phạt & Công nợ', desc: 'Phiếu phạt, dư nợ độc giả', path: '/admin/fines', icon: <FileWarning className="w-4 h-4" strokeWidth={2} /> },
   { label: 'Báo mất / Hỏng sách', desc: 'Biên bản sự cố và bồi thường', path: '/admin/incidents', icon: <AlertOctagon className="w-4 h-4" strokeWidth={2} /> },
-  { label: 'Quản lý Người dùng', desc: 'Tạo/sửa, khóa, đặt lại mật khẩu', path: '/admin/users', icon: <Users className="w-4 h-4" strokeWidth={2} /> },
   { label: 'Phòng học nhóm', desc: 'Danh mục phòng & check-in mã đặt', path: '/admin/rooms', icon: <DoorOpen className="w-4 h-4" strokeWidth={2} /> },
   { label: 'Check-in phòng', desc: 'Quầy nhập mã đặt trong ngày', path: '/admin/rooms/checkin', icon: <DoorOpen className="w-4 h-4" strokeWidth={2} /> },
   { label: 'Giao dịch chưa khớp', desc: 'Gán nạp tiền chưa khớp cho người dùng', path: '/admin/unmatched', icon: <WalletCards className="w-4 h-4" strokeWidth={2} /> },
+  { label: 'Quản lý Người dùng', desc: 'Tạo/sửa, khóa, đặt lại mật khẩu', path: '/admin/users', icon: <Users className="w-4 h-4" strokeWidth={2} /> },
 ];
 
 import { logout, getMe } from '../services/authService';
+import BrandMark from '../components/BrandMark';
 import { getCurrentUser, setCurrentUser } from '../mocks/auth';
 
 function roleLabel(user) {
@@ -75,13 +75,17 @@ export default function AdminLayout() {
     getMe()
       .then((me) => {
         if (cancelled || !me) return;
+        const current = getCurrentUser() || {};
+        const meIsAdmin = String(me.role || '').toUpperCase() === 'ADMIN';
+        // Không hạ role admin đang đăng nhập nếu /me lệch (mock/MSW cũ).
+        const nextRole = meIsAdmin || current.role === 'admin' ? 'admin' : 'user';
         const merged = {
-          ...(getCurrentUser() || {}),
+          ...current,
           id: me.id,
           username: me.username,
           name: me.username,
-          apiRole: me.role,
-          role: String(me.role || '').toUpperCase() === 'ADMIN' ? 'admin' : 'user',
+          apiRole: meIsAdmin ? me.role : (current.apiRole || me.role),
+          role: nextRole,
         };
         setCurrentUser(merged);
         setAuthUser(merged);
@@ -147,7 +151,7 @@ export default function AdminLayout() {
 
   const getBreadcrumbs = () => {
     const pathname = location.pathname;
-    const root = { label: 'Quản trị viên', path: ADMIN_HOME };
+    const root = { label: 'Thủ thư', path: ADMIN_HOME };
 
     // Dynamic routes: /admin/inventory/:bookId
     if (pathname.startsWith('/admin/inventory/')) {
@@ -159,12 +163,12 @@ export default function AdminLayout() {
       ];
     }
 
-    // Dynamic routes: /admin/books/:bookId (điều hướng từ Danh mục Sách)
+    // Dynamic routes: /admin/books/:bookId (điều hướng từ Quản lý Danh mục Sách)
     if (pathname.startsWith('/admin/books/')) {
       const bookId = pathname.replace('/admin/books/', '').split('/')[0];
       return [
         root,
-        { label: 'Danh mục Sách', path: '/admin/catalog' },
+        { label: 'Quản lý Danh mục Sách', path: '/admin/catalog' },
         { label: bookId ? `Tồn kho đầu sách #${bookId}` : 'Chi tiết bản sao' }
       ];
     }
@@ -173,7 +177,7 @@ export default function AdminLayout() {
     const STATIC_CRUMBS = {
       '/admin/catalog': [
         root,
-        { label: 'Danh mục Sách' }
+        { label: 'Quản lý Danh mục Sách' }
       ],
       '/admin/ebooks': [
         root,
@@ -244,14 +248,14 @@ export default function AdminLayout() {
   // 2B-17: khung menu đủ các mục chức năng Admin
   const navItems = [
     { path: '/admin/catalog', icon: <Library size={20} strokeWidth={2} />, label: 'Quản lý Danh mục Sách' },
-    { path: '/admin/ebooks', icon: <Files size={20} strokeWidth={2} />, label: 'Quản lý eBook / PDF' },
     { path: '/admin/inventory', icon: <Archive size={20} strokeWidth={2} />, label: 'Quản lý Tồn kho' },
     { path: '/admin/loans', icon: <ArrowLeftRight size={20} strokeWidth={2} />, label: 'Quản lý Mượn / Trả' },
+    { path: '/admin/ebooks', icon: <Files size={20} strokeWidth={2} />, label: 'Quản lý eBook / PDF' },
     { path: '/admin/fines', icon: <FileWarning size={20} strokeWidth={2} />, label: 'Thu phạt & Công nợ' },
     { path: '/admin/incidents', icon: <AlertOctagon size={20} strokeWidth={2} />, label: 'Báo mất / Hỏng sách' },
-    { path: '/admin/users', icon: <Users size={20} strokeWidth={2} />, label: 'Người dùng' },
     { path: '/admin/rooms', icon: <DoorOpen size={20} strokeWidth={2} />, label: 'Phòng học nhóm' },
     { path: '/admin/unmatched', icon: <WalletCards size={20} strokeWidth={2} />, label: 'Giao dịch chưa khớp' },
+    { path: '/admin/users', icon: <Users size={20} strokeWidth={2} />, label: 'Người dùng' },
   ];
 
   return (
@@ -278,12 +282,11 @@ export default function AdminLayout() {
           }}
           className="h-20 bg-white flex items-center gap-3 px-6 border-b border-[#D9E2EE] cursor-pointer hover:bg-slate-50/80 transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-inset group"
         >
-          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#312E81] via-[#4F46E5] to-[#0E7490] flex items-center justify-center text-white shadow-md shadow-indigo-500/20 shrink-0 group-hover:scale-105 transition-transform">
-            <BookOpen className="w-5 h-5" />
-          </div>
+          {/* Logo phương án B "Dấu trang chữ L" — dùng chung BrandMark với cổng Người dùng */}
+          <BrandMark className="w-11 h-11 shrink-0 rounded-[30%] shadow-md shadow-indigo-500/20 group-hover:scale-105 transition-transform" />
           <div className="flex flex-col justify-center">
-            <span className="text-[22px] font-bold bg-gradient-to-r from-[#312E81] to-[#4F46E5] bg-clip-text text-transparent leading-none mb-1 group-hover:opacity-90">
-              LibManager
+            <span className="text-[22px] font-bold tracking-tight text-[#172033] leading-none mb-1 group-hover:opacity-90">
+              Lib<span className="text-[#4F46E5]">Manager</span>
             </span>
             <span className="text-[10px] font-medium text-[#5B6B82] leading-tight">
               Cổng Quản trị Thư viện Số TDTU
@@ -321,11 +324,6 @@ export default function AdminLayout() {
                     )}
                     {item.icon}
                     <span className="flex-1 leading-tight">{item.label}</span>
-                    {item.comingSoon && (
-                      <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-md bg-amber-400/90 text-amber-950 shrink-0">
-                        Đang PT
-                      </span>
-                    )}
                   </>
                 );
               }}

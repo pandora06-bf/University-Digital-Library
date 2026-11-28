@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { 
   AlertOctagon, Plus, Search, Eye, 
   FileText, AlertTriangle, DollarSign,
   ScanLine, BookOpen, User, Receipt
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/Button';
 import { Table } from '../../components/Table';
 import { Input } from '../../components/Input';
@@ -15,13 +15,52 @@ import axiosInstance from '../../services/axios_instance';
 import { getApiErrorMessage } from '../../services/errorHandler';
 import { AdminIconButton } from '../../components/AdminIconButton';
 
+/** Giữ bộ lọc + form lập biên bản khi sang Thu phạt rồi quay lại. */
+const INCIDENTS_DRAFT_KEY = 'admin_incidents_counter_draft_v1';
+
+function readIncidentsDraft() {
+  try {
+    const raw = sessionStorage.getItem(INCIDENTS_DRAFT_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    return data && typeof data === 'object' ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeIncidentsDraft(payload) {
+  try {
+    sessionStorage.setItem(INCIDENTS_DRAFT_KEY, JSON.stringify(payload));
+  } catch {
+    /* ignore */
+  }
+}
+
+function clearIncidentsDraftForm() {
+  try {
+    const cur = readIncidentsDraft() || {};
+    writeIncidentsDraft({
+      ...cur,
+      showCreateModal: false,
+      loanLookedUp: false,
+      createForm: null,
+      formErrors: {},
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
 const EMPTY_CREATE_FORM = {
   code: '',
   incident_type: 'LOST',
   description: '',
   book_price: 0,
+  catalog_price: 0,
   book_title: '',
   barcode: '',
+  loan_id: null,
   loan_code: '',
   borrower_name: '',
   borrower_code: '',
@@ -60,22 +99,30 @@ function mapApiIncident(item) {
 
 export default function IncidentPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const autoFilterDone = useRef('');
+  const [draft] = useState(readIncidentsDraft);
   const { toast, showToast, hideToast } = useToast();
 
   const [incidents, setIncidents] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [typeFilter, setTypeFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [searchTerm, setSearchTerm] = useState(() => draft?.searchTerm || '');
+  const [typeFilter, setTypeFilter] = useState(() => draft?.typeFilter || 'ALL');
 
   const loadIncidents = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await axiosInstance.get('/api/admin/incidents', {
-        params: { page: 1, size: 100 },
-      });
-      const items = data?.data || data?.items || (Array.isArray(data) ? data : []);
-      setIncidents(items.map(mapApiIncident));
+      const pageSize = 100;
+      const all = [];
+      for (let page = 1; page <= 20; page += 1) {
+        const { data } = await axiosInstance.get('/api/admin/incidents', {
+          params: { page, size: pageSize },
+        });
+        const items = data?.data || data?.items || (Array.isArray(data) ? data : []);
+        all.push(...items);
+        if (items.length < pageSize) break;
+      }
+      setIncidents(all.map(mapApiIncident));
       return true;
     } catch (error) {
       setIncidents([]);
@@ -96,15 +143,41 @@ export default function IncidentPage() {
     return () => window.clearTimeout(timer);
   }, [loadIncidents]);
 
+  // Từ Thu phạt: /admin/incidents?mssv=… → lọc bảng theo mã bạn đọc
+  useEffect(() => {
+    const mssv = (searchParams.get('mssv') || '').trim();
+    if (!mssv || autoFilterDone.current === mssv) return;
+    autoFilterDone.current = mssv;
+    setSearchTerm(mssv);
+    const next = new URLSearchParams(searchParams);
+    next.delete('mssv');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
   // Modal states
   const [detailRow, setDetailRow] = useState(null);
-  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(() => Boolean(draft?.showCreateModal));
 
   // Form tạo biên bản mới — trống đến khi Tra cứu thành công
-  const [createForm, setCreateForm] = useState({ ...EMPTY_CREATE_FORM });
-  const [loanLookedUp, setLoanLookedUp] = useState(false);
+  const [createForm, setCreateForm] = useState(() => (
+    draft?.createForm && typeof draft.createForm === 'object'
+      ? { ...EMPTY_CREATE_FORM, ...draft.createForm }
+      : { ...EMPTY_CREATE_FORM }
+  ));
+  const [loanLookedUp, setLoanLookedUp] = useState(() => Boolean(draft?.loanLookedUp));
   const [isSearchingBook, setIsSearchingBook] = useState(false);
-  const [formErrors, setFormErrors] = useState({});
+  const [formErrors, setFormErrors] = useState(() => draft?.formErrors || {});
+
+  useEffect(() => {
+    writeIncidentsDraft({
+      searchTerm,
+      typeFilter,
+      showCreateModal,
+      createForm,
+      loanLookedUp,
+      formErrors,
+    });
+  }, [searchTerm, typeFilter, showCreateModal, createForm, loanLookedUp, formErrors]);
 
   // Format tiền tệ VNĐ
   const formatVND = (num) => {
@@ -112,19 +185,24 @@ export default function IncidentPage() {
   };
 
   const applyLookupHit = (found, code) => {
+    const numericLoanId = Number(found.loan_id ?? found.id);
+    const loanId = Number.isFinite(numericLoanId) && numericLoanId > 0 ? numericLoanId : null;
+    const catalogPrice = Number(found.book_price ?? found.price ?? 0) || 0;
     setLoanLookedUp(true);
     setCreateForm((prev) => ({
       ...prev,
       code,
-      book_price: found.book_price ?? found.price ?? 0,
+      catalog_price: catalogPrice,
+      book_price: catalogPrice,
       book_title: found.book_title || found.title || '',
       barcode: found.barcode || found.copy_barcode || code,
-      loan_code: found.loan_code || found.loan_id || found.id || '',
+      loan_id: loanId,
+      loan_code: found.loan_code || (loanId != null ? `PM-${loanId}` : ''),
       borrower_name: found.borrower_name || found.user_name || found.full_name || '',
       borrower_code: found.borrower_code || found.user_code || '',
       borrower_class: found.borrower_class || found.department || '',
     }));
-    showToast(`Đã tra cứu phiếu ${found.loan_code || found.id}.`, 'success');
+    showToast(`Đã tra cứu phiếu ${found.loan_code || loanId || code}.`, 'success');
   };
 
   const handleLookupLoan = async () => {
@@ -142,24 +220,55 @@ export default function IncidentPage() {
       return next;
     });
 
-    // UC15 / 4-15.b: API quầy lookup (MSSV | mã phiếu | barcode)
+    // UC15: lookup mã bạn đọc / mã phiếu / barcode; barcode ưu tiên phiếu đang mượn
     try {
       const { data } = await axiosInstance.get('/api/admin/loans/lookup', { params: { q: code } });
       const loans = Array.isArray(data?.data)
         ? data.data
         : (data?.loans || data?.items || []);
+      const codeUpper = code.toUpperCase();
       const active = loans.filter((l) =>
         ['BORROWED', 'OVERDUE'].includes(String(l.loan_status || l.status || '').toUpperCase())
       );
-      const hit = active[0] || null;
+      const byBarcode = active.find(
+        (l) => String(l.copy_barcode || l.barcode || '').toUpperCase() === codeUpper
+      );
+      let hit = byBarcode || active[0] || null;
+
+      if (!hit) {
+        const maybeBarcode = !/^\d+$/.test(code) && !/^(SV|GV|ADMIN|LIBRARIAN)[-_]/i.test(code);
+        const maybeLoanCode = /^PM[-_]/i.test(code);
+        if (maybeBarcode && !maybeLoanCode) {
+          try {
+            const slip = await axiosInstance.get('/api/admin/loans/active-return', {
+              params: { barcode: code },
+            });
+            hit = {
+              id: slip.data?.loan_id,
+              loan_status: slip.data?.loan_status,
+              copy_barcode: slip.data?.copy_barcode || code,
+              book_title: slip.data?.book_title,
+              book_id: slip.data?.book_id,
+              user_code: slip.data?.user_code,
+              full_name: slip.data?.full_name,
+              department: slip.data?.department,
+              book_price: slip.data?.book_price ?? 0,
+            };
+          } catch {
+            // Giữ thông báo lookup bên dưới
+          }
+        }
+      }
+
       if (hit) {
         applyLookupHit({
           ...hit,
           book_title: hit.book_title || hit.title,
           barcode: hit.copy_barcode || hit.barcode || code,
-          loan_code: hit.loan_code || String(hit.id),
+          loan_code: hit.loan_code || String(hit.id || hit.loan_id || ''),
           borrower_name: hit.full_name || hit.borrower_name,
           borrower_code: hit.user_code || hit.borrower_code,
+          borrower_class: hit.department || hit.borrower_class || '',
           book_price: hit.book_price ?? hit.price ?? 0,
         }, code);
         return;
@@ -168,17 +277,23 @@ export default function IncidentPage() {
       setCreateForm((prev) => ({
         ...prev,
         book_price: 0,
+        catalog_price: 0,
         book_title: '',
         barcode: '',
+        loan_id: null,
         loan_code: '',
         borrower_name: '',
         borrower_code: '',
         borrower_class: '',
       }));
+      const statuses = loans.map((l) => String(l.loan_status || l.status || '').toUpperCase());
+      const alreadyLost = statuses.some((s) => s === 'LOST' || s === 'DAMAGED' || s === 'RETIRED');
       showToast(
         loans.length > 0
-          ? 'Tìm thấy phiếu nhưng không ở trạng thái đang mượn hoặc quá hạn.'
-          : `Không tìm thấy phiếu đang mượn cho «${code}». Kiểm tra mã vạch hoặc mã phiếu.`,
+          ? alreadyLost
+            ? `Mã «${code}» đã gắn phiếu mất/hỏng hoặc đã xử lý xong — không lập biên bản lần nữa. Chỉ tra phiếu đang mượn hoặc quá hạn.`
+            : `Có phiếu gắn «${code}» nhưng sách đã trả — không lập biên bản mất·hỏng. Cần phiếu đang mượn hoặc quá hạn.`
+          : `Không tìm thấy phiếu đang mượn cho «${code}». Thử mã vạch bản đang mượn, mã phiếu, hoặc mã bạn đọc (SV/GV) còn sách chưa trả.`,
         loans.length > 0 ? 'warning' : 'error'
       );
     } catch (error) {
@@ -204,9 +319,8 @@ export default function IncidentPage() {
       item.borrower_code.toLowerCase().includes(term);
 
     const matchType = typeFilter === 'ALL' || item.incident_type === typeFilter;
-    const matchStatus = statusFilter === 'ALL' || item.status === statusFilter;
 
-    return matchSearch && matchType && matchStatus;
+    return matchSearch && matchType;
   });
 
   // Thống kê nhanh
@@ -219,13 +333,15 @@ export default function IncidentPage() {
   const handleSaveIncident = async () => {
     const errors = {};
     if (!createForm.code.trim()) errors.code = 'Mã vạch hoặc mã phiếu không được để trống';
-    if (!loanLookedUp || !createForm.loan_code) {
+    if (!loanLookedUp || !createForm.loan_id) {
       errors.code = errors.code || 'Vui lòng bấm Tra cứu và chọn phiếu đang mượn hợp lệ';
     }
     if (!createForm.description.trim()) errors.description = 'Mô tả chi tiết sự cố không được để trống';
+    const catalogPrice = Number(createForm.catalog_price) || 0;
     const compensation = Number(createForm.book_price);
-    if (!compensation || compensation <= 0) {
-      errors.book_price = 'Nhập số tiền bồi thường (> 0). Nếu thiếu giá bìa, nhập thủ công.';
+    // BE chỉ dùng manual_penalty khi sách thiếu giá bìa; có giá thì phạt = giá (+ quá hạn).
+    if (catalogPrice <= 0 && (!compensation || compensation <= 0)) {
+      errors.book_price = 'Sách thiếu giá bìa — nhập số tiền bồi thường (> 0).';
     }
 
     if (Object.keys(errors).length > 0) {
@@ -237,16 +353,19 @@ export default function IncidentPage() {
 
     const isLost = createForm.incident_type === 'LOST';
     try {
-      const loanId = Number(createForm.loan_code);
+      const loanId = Number(createForm.loan_id);
       let apiIncidentId = null;
       if (Number.isFinite(loanId) && loanId > 0) {
-        const { data } = await axiosInstance.post('/api/admin/loans/incident', {
+        const payload = {
           loan_id: loanId,
           incident_type: isLost ? 'BOOK_LOST' : 'BOOK_DAMAGED',
           description: createForm.description.trim(),
-          manual_penalty: compensation,
-          manual_reason: createForm.description.trim(),
-        });
+        };
+        if (catalogPrice <= 0) {
+          payload.manual_penalty = compensation;
+          payload.manual_reason = createForm.description.trim();
+        }
+        const { data } = await axiosInstance.post('/api/admin/loans/incident', payload);
         if (data?.incident_id != null) apiIncidentId = data.incident_id;
       } else if (createForm.barcode) {
         await axiosInstance.post('/api/admin/loans/checkin', {
@@ -254,7 +373,7 @@ export default function IncidentPage() {
           condition_notes: createForm.description.trim(),
           is_lost: isLost,
           is_damaged: !isLost,
-          damage_penalty: compensation,
+          ...(catalogPrice <= 0 ? { damage_penalty: compensation } : {}),
         });
       } else {
         showToast('Thiếu mã phiếu hoặc mã vạch để lập biên bản.', 'error');
@@ -263,6 +382,8 @@ export default function IncidentPage() {
       setShowCreateModal(false);
       setLoanLookedUp(false);
       setCreateForm({ ...EMPTY_CREATE_FORM });
+      setFormErrors({});
+      clearIncidentsDraftForm();
       await loadIncidents();
       showToast(
         `Đã lập biên bản${apiIncidentId ? ` BB-${apiIncidentId}` : ''}.`,
@@ -276,62 +397,69 @@ export default function IncidentPage() {
     }
   };
 
-  // Cấu hình các cột cho bảng Table component
+  // Cột bảng — header ngắn + không min-w cứng (tránh đè cột khi table-fixed)
   const incidentColumns = [
     {
       key: 'incident_code',
-      header: 'Mã Biên Bản',
+      header: 'Mã BB',
+      headerTitle: 'Mã biên bản',
+      width: '10%',
       render: (val, row) => (
-        <div className="min-w-[130px]">
-          <span className="font-mono font-bold text-indigo-600 block bg-indigo-50/70 px-2 py-1 rounded w-fit text-xs">
+        <div className="min-w-0">
+          <span className="font-mono font-bold text-indigo-600 block bg-indigo-50/70 px-2 py-1 rounded w-fit max-w-full truncate text-xs" title={val}>
             {val}
           </span>
-          <span className="text-[11px] text-slate-400 font-medium block mt-1">
-            Ngày: {row.created_at}
+          <span className="text-[11px] text-slate-400 font-medium block mt-1 truncate" title={row.created_at}>
+            {row.created_at}
           </span>
         </div>
       )
     },
     {
       key: 'book_title',
-      header: 'Tài Liệu & Mã Mượn',
+      header: 'Tài liệu',
+      headerTitle: 'Tài liệu & mã mượn',
+      width: '18%',
       render: (val, row) => (
-        <div className="min-w-[220px] max-w-sm">
+        <div className="min-w-0">
           <p className="font-bold text-slate-800 text-sm truncate" title={val}>
             {val}
           </p>
-          <div className="flex items-center gap-2 mt-1 text-xs text-slate-500 font-mono">
-            <span className="bg-slate-100 px-1.5 py-0.5 rounded text-[11px]">MV: {row.barcode}</span>
-            <span>•</span>
-            <span className="bg-slate-100 px-1.5 py-0.5 rounded text-[11px]">Phiếu: {row.loan_code}</span>
+          <div className="mt-1 flex min-w-0 flex-wrap gap-1 text-[11px] text-slate-500 font-mono">
+            <span className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5" title={row.barcode}>MV: {row.barcode || '—'}</span>
+            <span className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5" title={row.loan_code}>Phiếu: {row.loan_code || '—'}</span>
           </div>
         </div>
       )
     },
     {
       key: 'borrower',
-      header: 'Người Mượn',
+      header: 'Người mượn',
+      width: '14%',
       render: (_, row) => (
-        <div className="min-w-0 max-w-[180px]">
+        <div className="min-w-0">
           <span className="font-semibold text-slate-800 block text-sm truncate" title={row.borrower_name}>{row.borrower_name}</span>
-          <span className="text-xs text-slate-500 font-mono block mt-0.5 truncate">
-            {row.borrower_code} ({row.borrower_class})
+          <span className="text-xs text-slate-500 font-mono block mt-0.5 truncate" title={`${row.borrower_code} (${row.borrower_class})`}>
+            {row.borrower_code}{row.borrower_class ? ` (${row.borrower_class})` : ''}
           </span>
         </div>
       )
     },
     {
       key: 'incident_type',
-      header: 'Loại Sự Cố',
+      header: 'Loại',
+      headerTitle: 'Loại sự cố',
+      width: '11%',
+      noClip: true,
       render: (val) => {
         const isLost = val === 'LOST';
         return (
-          <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border whitespace-nowrap ${
-            isLost 
-              ? 'bg-rose-50 text-rose-700 border-rose-200' 
+          <span className={`inline-flex max-w-full items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border whitespace-nowrap ${
+            isLost
+              ? 'bg-rose-50 text-rose-700 border-rose-200'
               : 'bg-amber-50 text-amber-700 border-amber-200'
           }`}>
-            <span className={`w-1.5 h-1.5 rounded-full ${isLost ? 'bg-rose-500' : 'bg-amber-500'}`} />
+            <span className={`w-1.5 h-1.5 shrink-0 rounded-full ${isLost ? 'bg-rose-500' : 'bg-amber-500'}`} />
             {isLost ? 'Mất sách' : 'Hỏng nặng'}
           </span>
         );
@@ -339,22 +467,24 @@ export default function IncidentPage() {
     },
     {
       key: 'description',
-      header: 'Mô Tả Tình Trạng',
+      header: 'Mô tả',
+      headerTitle: 'Mô tả tình trạng',
+      width: '11%',
       render: (val) => (
-        <div className="min-w-0 max-w-xs">
-          <p className="text-xs text-slate-600 truncate" title={val}>
-            {val}
-          </p>
-        </div>
+        <p className="min-w-0 text-xs text-slate-600 truncate" title={val || undefined}>
+          {val || '—'}
+        </p>
       )
     },
     {
       key: 'compensation_amount',
-      header: 'Giá Bìa / Bồi Thường',
+      header: 'Bồi thường',
+      headerTitle: 'Giá bìa / bồi thường',
+      width: '11%',
       align: 'right',
       render: (val) => (
-        <div className="min-w-[120px] text-right">
-          <span className="font-bold text-slate-800 block text-sm">
+        <div className="min-w-0 text-right">
+          <span className="font-bold text-slate-800 block text-sm truncate" title={formatVND(val)}>
             {formatVND(val)}
           </span>
           <span className="text-[10px] text-slate-400 block mt-0.5">Theo giá bìa</span>
@@ -363,7 +493,9 @@ export default function IncidentPage() {
     },
     {
       key: 'status',
-      header: 'Trạng Thái',
+      header: 'Trạng thái',
+      width: '12%',
+      noClip: true,
       render: (val) => {
         let style = 'bg-slate-100 text-slate-600 border-slate-200';
         let label = 'Chờ xử lý';
@@ -375,7 +507,7 @@ export default function IncidentPage() {
           label = 'Đã ghi nhận';
         }
         return (
-          <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold border whitespace-nowrap ${style}`}>
+          <span className={`inline-flex max-w-full items-center px-2.5 py-1 rounded-full text-xs font-semibold border whitespace-nowrap ${style}`}>
             {label}
           </span>
         );
@@ -383,10 +515,15 @@ export default function IncidentPage() {
     },
     {
       key: 'actions',
-      header: 'Thao Tác',
+      header: 'Thao tác',
+      width: '13%',
       align: 'right',
+      noClip: true,
+      // Mép phải rõ (~24–32px) — tránh icon mắt / Thu phạt sát viền
+      cellClassName: '!pr-8 sm:!pr-10',
+      headerClassName: '!pr-8 sm:!pr-10',
       render: (_, row) => (
-        <div className="inline-flex items-center justify-end gap-1.5 min-w-[140px] whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap pr-1">
           <AdminIconButton
             onClick={() => setDetailRow(row)}
             className="w-8 h-8 rounded-full bg-indigo-50 text-indigo-600 hover:bg-indigo-100 transition-colors cursor-pointer"
@@ -398,16 +535,19 @@ export default function IncidentPage() {
             type="button"
             variant="outline"
             size="sm"
-            className="!h-8 !px-2 !text-[11px]"
+            className="!h-8 !px-2 !text-[11px] shrink-0"
             icon={<Receipt className="w-3.5 h-3.5" />}
-            onClick={() => navigate('/admin/fines')}
+            onClick={() => {
+              const mssv = (row.borrower_code || '').trim();
+              navigate(mssv ? `/admin/fines?mssv=${encodeURIComponent(mssv)}` : '/admin/fines');
+            }}
             title="Thu bồi thường / công nợ tại quầy (UC10)"
           >
             Thu phạt
           </Button>
         </div>
       )
-    }
+    },
   ];
 
   return (
@@ -423,11 +563,17 @@ export default function IncidentPage() {
               ? 'Đang tải danh sách biên bản…'
               : 'Lập biên bản mất / hỏng sách, ghi nhận bồi thường và theo dõi trạng thái xử lý.'}
           </p>
+          <p className="text-xs text-slate-400 mt-1">
+            Sang Thu phạt rồi quay lại — bộ lọc và form lập biên bản đang mở vẫn được giữ.
+          </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
           <Button 
             variant="outline" 
-            onClick={() => navigate('/admin/fines')}
+            onClick={() => {
+              const mssv = (detailRow?.borrower_code || createForm?.borrower_code || '').trim();
+              navigate(mssv ? `/admin/fines?mssv=${encodeURIComponent(mssv)}` : '/admin/fines');
+            }}
             icon={<Receipt className="w-4 h-4" />}
           >
             Thu phạt &amp; Công nợ
@@ -451,10 +597,7 @@ export default function IncidentPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <button
           type="button"
-          onClick={() => {
-            setTypeFilter('ALL');
-            setStatusFilter('ALL');
-          }}
+          onClick={() => setTypeFilter('ALL')}
           className={`text-left bg-white p-5 rounded-2xl border shadow-sm relative overflow-hidden transition-colors ${
             typeFilter === 'ALL' ? 'border-indigo-400 ring-2 ring-indigo-200' : 'border-slate-200 hover:border-slate-300'
           }`}
@@ -473,10 +616,7 @@ export default function IncidentPage() {
 
         <button
           type="button"
-          onClick={() => {
-            setTypeFilter('LOST');
-            setStatusFilter('ALL');
-          }}
+          onClick={() => setTypeFilter('LOST')}
           className={`text-left bg-white p-5 rounded-2xl border shadow-sm relative overflow-hidden bg-gradient-to-br from-white to-rose-50/30 transition-colors ${
             typeFilter === 'LOST' ? 'border-rose-400 ring-2 ring-rose-200' : 'border-rose-100 hover:border-rose-300'
           }`}
@@ -495,10 +635,7 @@ export default function IncidentPage() {
 
         <button
           type="button"
-          onClick={() => {
-            setTypeFilter('DAMAGED');
-            setStatusFilter('ALL');
-          }}
+          onClick={() => setTypeFilter('DAMAGED')}
           className={`text-left bg-white p-5 rounded-2xl border shadow-sm relative overflow-hidden bg-gradient-to-br from-white to-amber-50/30 transition-colors ${
             typeFilter === 'DAMAGED' ? 'border-amber-400 ring-2 ring-amber-200' : 'border-amber-100 hover:border-amber-300'
           }`}
@@ -545,13 +682,15 @@ export default function IncidentPage() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
+                    if (!searchTerm.trim()) {
+                      autoFilterDone.current = '';
+                      loadIncidents().then((ok) => {
+                        if (ok) showToast('Đã tải lại toàn bộ biên bản.', 'success');
+                      });
+                      return;
+                    }
                     const n = filteredData.length;
-                    showToast(
-                      searchTerm.trim()
-                        ? `Hiển thị ${n} biên bản khớp bộ lọc.`
-                        : 'Nhập từ khóa rồi bấm Tra cứu (hoặc để trống để xem tất cả).',
-                      searchTerm.trim() ? 'success' : 'warning'
-                    );
+                    showToast(`Hiển thị ${n} biên bản khớp bộ lọc.`, 'success');
                   }
                 }}
               />
@@ -562,43 +701,38 @@ export default function IncidentPage() {
               className="!h-10 shrink-0 px-3 sm:px-4"
               icon={<Search className="w-4 h-4" />}
               onClick={() => {
+                if (!searchTerm.trim()) {
+                  autoFilterDone.current = '';
+                  loadIncidents().then((ok) => {
+                    if (ok) showToast('Đã tải lại toàn bộ biên bản.', 'success');
+                  });
+                  return;
+                }
                 const n = filteredData.length;
-                showToast(
-                  searchTerm.trim()
-                    ? `Hiển thị ${n} biên bản khớp bộ lọc.`
-                    : 'Nhập từ khóa rồi bấm Tra cứu (lọc theo bảng bên dưới).',
-                  searchTerm.trim() ? 'success' : 'warning'
-                );
+                showToast(`Hiển thị ${n} biên bản khớp bộ lọc.`, 'success');
               }}
             >
               Tra cứu
             </Button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <select
-              className="h-10 w-full px-3 bg-white border border-slate-200 rounded-lg text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
-            >
-              <option value="ALL">Loại sự cố (Tất cả)</option>
-              <option value="LOST">Mất sách</option>
-              <option value="DAMAGED">Hỏng nặng</option>
-            </select>
-            <select
-              className="h-10 w-full px-3 bg-white border border-slate-200 rounded-lg text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <option value="ALL">Trạng thái (Tất cả)</option>
-              <option value="RESOLVED">Đã ghi nhận</option>
-            </select>
-          </div>
+          <select
+            className="h-10 w-full sm:max-w-xs px-3 bg-white border border-slate-200 rounded-lg text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+          >
+            <option value="ALL">Loại sự cố (Tất cả)</option>
+            <option value="LOST">Mất sách</option>
+            <option value="DAMAGED">Hỏng nặng</option>
+          </select>
         </div>
 
         {/* Table Hiển thị biên bản */}
         <Table 
           columns={incidentColumns}
           data={filteredData}
+          pagination
+          itemsPerPage={10}
+          minTableWidth="72rem"
           className="border-0 shadow-none rounded-none rounded-b-2xl"
           emptyMessage={
             <div className="py-8 text-center space-y-2">
@@ -623,8 +757,9 @@ export default function IncidentPage() {
               variant="primary" 
               icon={<Receipt className="w-4 h-4" />}
               onClick={() => {
+                const mssv = (detailRow?.borrower_code || '').trim();
                 setDetailRow(null);
-                navigate('/admin/fines');
+                navigate(mssv ? `/admin/fines?mssv=${encodeURIComponent(mssv)}` : '/admin/fines');
               }}
             >
               Xem tại Thu phạt &amp; Công nợ
@@ -730,12 +865,12 @@ export default function IncidentPage() {
           {/* Ô quét mã */}
           <div>
             <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-              Mã vạch hoặc mã phiếu mượn <span className="text-rose-500">*</span>
+              Mã vạch, mã phiếu hoặc mã bạn đọc (SV/GV) <span className="text-rose-500">*</span>
             </label>
             <div className="flex items-stretch gap-2 min-w-0">
               <div className="min-w-0 flex-1">
                 <Input
-                  placeholder="VD: mã vạch hoặc mã phiếu"
+                  placeholder="VD: BC-005-02 · 15 · 52400009 · GV0002"
                   leftIcon={<ScanLine className="w-4 h-4" />}
                   className="!h-11 font-mono text-sm"
                   value={createForm.code}
@@ -765,7 +900,7 @@ export default function IncidentPage() {
               </Button>
             </div>
             <p className="text-[11px] text-slate-400 mt-1">
-              Tra cứu phiếu đang mượn theo mã vạch hoặc mã phiếu.
+              UC15: người mượn là <strong>sinh viên hoặc giảng viên</strong>. Chỉ lập biên bản khi phiếu còn <strong>đang mượn</strong> hoặc <strong>quá hạn</strong>.
             </p>
           </div>
 
@@ -849,19 +984,33 @@ export default function IncidentPage() {
             )}
           </div>
 
-          {/* Bồi thường: giá bìa hoặc nhập tay (E2) — 4-15.b */}
-          <Input
-            label="Số tiền bồi thường (VNĐ)"
-            type="number"
-            min={0}
-            value={createForm.book_price || ''}
-            error={formErrors.book_price}
-            helperText="Mặc định theo giá bìa. Thiếu giá thì nhập thủ công."
-            onChange={(e) => {
-              setCreateForm({ ...createForm, book_price: Number(e.target.value) || 0 });
-              if (formErrors.book_price) setFormErrors({ ...formErrors, book_price: '' });
-            }}
-          />
+          {/* Bồi thường: có giá bìa → BE lấy giá; thiếu giá → nhập tay (E2) */}
+          {Number(createForm.catalog_price) > 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+              <p className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                Khoản bồi thường (theo giá bìa)
+              </p>
+              <p className="mt-1 text-sm font-semibold text-slate-800">
+                {formatVND(createForm.catalog_price)}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Hệ thống chốt theo giá bìa sách (+ phạt trễ hạn nếu có). Không chỉnh tay trên form này.
+              </p>
+            </div>
+          ) : (
+            <Input
+              label="Số tiền bồi thường (VNĐ)"
+              type="number"
+              min={0}
+              value={createForm.book_price || ''}
+              error={formErrors.book_price}
+              helperText="Sách thiếu giá bìa — bắt buộc nhập thủ công trước khi lưu."
+              onChange={(e) => {
+                setCreateForm({ ...createForm, book_price: Number(e.target.value) || 0 });
+                if (formErrors.book_price) setFormErrors({ ...formErrors, book_price: '' });
+              }}
+            />
+          )}
         </div>
       </Modal>
     </div>

@@ -48,7 +48,7 @@ try {
   await check('Thiếu số dư không tạo lượt đặt; nạp thử rồi đặt được', () => {
     assert.throws(() => rooms.createRoomBooking({ roomId: 'room-03', date: '2026-10-14', slotId: '16' }), { code: 'INSUFFICIENT_BALANCE' });
     assert.equal(rooms.getRoomSnapshot('2026-10-14').bookings.filter((item) => item.status === 'CONFIRMED').length, 0);
-    rooms.topUpDemoWallet(50000);
+    rooms.topUpSampleWallet(50000);
     rooms.createRoomBooking({ roomId: 'room-03', date: '2026-10-14', slotId: '16' });
     assert.equal(rooms.getRoomSnapshot('2026-10-14').balance, 40000);
   });
@@ -102,9 +102,9 @@ try {
     assert.throws(() => ebooks.getMockLoanSession('not-a-loan'), { status: 404 });
   });
   await check('Quyền đọc thiếu token hoặc hạn sai bị khóa; phát hiện 403', () => {
-    assert.equal(accessDeadline({ access: 'borrowed', expiresAt: 'bad', readToken: 'demo' }), 0);
+    assert.equal(accessDeadline({ access: 'borrowed', expiresAt: 'bad', readToken: 'mock' }), 0);
     assert.equal(accessDeadline({ access: 'borrowed', expiresAt: '2026-10-27T09:00:00+07:00' }), 0);
-    assert.equal(accessDeadline({ access: 'borrowed', readToken: 'demo', expiresAt: '2026-10-27T09:00:00+07:00', loanExpiresAt: '2026-10-26T09:00:00+07:00' }), RealDate.parse('2026-10-26T09:00:00+07:00'));
+    assert.equal(accessDeadline({ access: 'borrowed', readToken: 'mock', expiresAt: '2026-10-27T09:00:00+07:00', loanExpiresAt: '2026-10-26T09:00:00+07:00' }), RealDate.parse('2026-10-26T09:00:00+07:00'));
     assert.equal(isForbidden({ status: 403 }), true);
     assert.equal(isForbidden({ response: { status: 401 } }), true);
     assert.equal(previewLimit(3), 5); assert.equal(previewLimit(20), 10);
@@ -151,7 +151,23 @@ try {
     assert.deepEqual(snap.rooms[0].slots.map((s) => s.reason), ['Đã qua', 'Đã đặt', 'Còn trống']);
     assert.equal(snap.rooms[0].slotPrice, null);
     assert.equal(roomUi.formatPrice(null), 'Phí theo quy định');
-    assert.deepEqual({ ...snap.bookings[0] }, { id: 7, roomId: 1, roomName: 'Phong 01', date: '2026-10-21', slotId: '12:00', start: '12:00', end: '14:00', price: null, status: 'CONFIRMED' });
+    assert.deepEqual({ ...snap.bookings[0] }, { id: 7, roomId: 1, roomName: 'Phong 01', date: '2026-10-21', slotId: '12:00', start: '12:00', end: '14:00', price: null, status: 'CONFIRMED', attendees: null });
+  });
+  await check('3-18.b API thật: giá price_per_slot, lượt đặt lấy giá theo phòng, lỗi 402 dạng chữ có số tiền thiếu', () => {
+    clock = RealDate.parse('2026-11-26T09:00:00+07:00');
+    const snap = roomUi.toRoomSnapshot({ date: '2026-11-27', now: clock,
+      rooms: [{ id: 1, room_name: 'Phòng học nhóm 01', capacity: 6, price_per_slot: 20000, floor: '1', is_active: true }],
+      availability: { 1: { room: { id: 1 }, date: '2026-11-27', slots: [{ slot_start: '07:00:00', slot_end: '09:00:00', is_booked: false, is_past: false, available: true }] } },
+      bookings: [{ id: 9, room_id: 1, booking_date: '2026-11-27', attendee_count: 3, slot_start: '07:00:00', slot_end: '09:00:00', status: 'CONFIRMED' }],
+      wallet: { user_code: '52400009', balance: 50000, currency: 'VND' } });
+    assert.equal(snap.balance, 50000);
+    assert.equal(snap.rooms[0].slotPrice, 20000);
+    assert.deepEqual(snap.rooms[0].slots.map((x) => [x.start, x.end, x.reason]), [['07:00', '09:00', 'Còn trống']]);
+    assert.equal(snap.bookings[0].price, 20000); assert.equal(snap.bookings[0].attendees, 3);
+    const err = (status, detail) => ({ response: { status, data: { detail } } });
+    const short = roomUi.mapRoomApiError(err(402, 'Số dư tài khoản dịch vụ không đủ để đặt phòng, cần nạp thêm 15,000đ'));
+    assert.equal(short.code, 'INSUFFICIENT_BALANCE'); assert.match(short.message, /thiếu 15\.000/);
+    assert.equal(roomUi.mapRoomApiError(err(409, 'Mỗi người chỉ được một lượt đặt còn hiệu lực trong ngày')).code, 'DAILY_LIMIT');
   });
   await check('3-18.b mock: khóa tài khoản kiểm tra trước; số tiền thiếu định dạng VNĐ; có lịch sử mẫu', () => {
     clock = RealDate.parse('2026-10-13T08:00:00+07:00');
@@ -187,7 +203,9 @@ try {
     const map = (status, detail) => borrowErr.mapBorrowError(borrowErr.apiError(status, detail));
     assert.equal(map(403, 'Tài khoản đang bị khóa mượn hoặc còn nợ phạt chưa thanh toán').code, 'BLOCKED');
     assert.equal(map(409, 'Bạn đang có phiếu mượn hoặc đang chờ nhận sách này').code, 'DUPLICATE');
-    assert.equal(map(409, 'Đã đạt hạn mức mượn đồng thời (3 phiếu)').code, 'LIMIT');
+    const limitOut = map(403, 'Đã đạt hạn mức mượn: đang mượn 3/tối đa 3 cuốn');
+    assert.equal(limitOut.code, 'LIMIT'); assert.match(limitOut.message, /đang mượn 3\/tối đa 3/); // SRS UC05 E2
+    assert.equal(map(409, 'Đã đạt hạn mức mượn đồng thời (3 phiếu)').code, 'LIMIT'); // API cũ
     assert.equal(map(409, 'Sách này không có bản vật lý để đặt mượn tại quầy').code, 'NO_PRINT');
     const out = map(409, 'Sách đã hết bản khả dụng, vui lòng Hẹn đặt trước');
     assert.equal(out.code, 'OUT_OF_STOCK'); assert.equal(out.offerWaitlist, true);
@@ -195,7 +213,7 @@ try {
   await check('4-14.a: lỗi Axios → Toast đỏ; nợ phạt và thiếu số dư kèm nút sang trang nạp tiền', () => {
     const fine = borrowErr.errorToast(borrowErr.apiError(403, 'Tài khoản đang bị khóa mượn hoặc còn nợ phạt chưa thanh toán'));
     assert.equal(fine.type, 'error'); assert.equal(fine.action.to, '/account?topup=1'); // 4-13: trả phạt bằng ví
-    const limit = borrowErr.errorToast(borrowErr.apiError(409, 'Đã đạt hạn mức mượn đồng thời (3 phiếu)'));
+    const limit = borrowErr.errorToast(borrowErr.apiError(403, 'Đã đạt hạn mức mượn: đang mượn 5/tối đa 5 cuốn'));
     assert.match(limit.message, /tối đa/); assert.equal(limit.action, undefined);
     const room = borrowErr.errorToast(Object.assign(new Error('Số dư không đủ. Bạn còn thiếu 20.000 ₫ để đặt phòng.'), { code: 'INSUFFICIENT_BALANCE' }));
     assert.match(room.message, /thiếu 20\.000/); assert.equal(room.action.label, 'Sang Nạp tiền');
