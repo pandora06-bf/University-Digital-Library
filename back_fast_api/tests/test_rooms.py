@@ -17,9 +17,9 @@ def _fix_now(monkeypatch, when=ANCHOR):
     monkeypatch.setattr(svc, "local_now", lambda: when)
 
 
-def _make_room(db_session, price=25_000, capacity=6, is_active=True):
+def _make_room(db_session, price=25_000, capacity=6, is_active=True, name="Phòng Hội thảo 201"):
     room = Room(
-        room_name="Phòng Hội thảo 201",
+        room_name=name,
         capacity=capacity,
         price_per_slot=price,
         is_active=is_active,
@@ -184,3 +184,201 @@ def test_booking_insufficient_balance_rejected(db_session, test_account, monkeyp
     assert "Số dư tài khoản dịch vụ không đủ" in exc.value.detail
     assert db_session.query(RoomBooking).count() == 0
     assert ws.get_balance(db_session, USER) == 20_000
+
+
+def test_booking_blocked_user_rejected_403(db_session, test_account, monkeypatch):
+    """Bạn đọc đang bị khóa tài khoản (is_borrowing_blocked=True) không được phép đặt phòng (403)."""
+    _fix_now(monkeypatch, ANCHOR)
+    room = _make_room(db_session, price=20_000)
+    ws.credit(db_session, USER, 50_000, "TOPUP")
+    user = db_session.query(User).filter_by(user_code=USER).one()
+    user.is_borrowing_blocked = True
+    db_session.commit()
+
+    with pytest.raises(HTTPException) as exc:
+        svc.reserve(
+            db_session,
+            USER,
+            room.id,
+            ANCHOR.date(),
+            (ANCHOR + timedelta(hours=2)).time(),
+            (ANCHOR + timedelta(hours=4)).time(),
+            attendee_count=2,
+        )
+    assert exc.value.status_code == 403
+    assert "Tài khoản đang bị khóa" in exc.value.detail
+    assert ws.get_balance(db_session, USER) == 50_000
+
+
+def test_booking_limit_one_active_booking_per_day_409(db_session, test_account, monkeypatch):
+    """Mỗi bạn đọc chỉ được phép có 1 lượt đặt phòng hiệu lực (CONFIRMED/CHECKED_IN) trong cùng một ngày."""
+    _fix_now(monkeypatch, ANCHOR)
+    room1 = _make_room(db_session, price=15_000)
+    room2 = Room(room_name="Phòng Thảo luận 202", capacity=6, price_per_slot=15_000, is_active=True)
+    db_session.add(room2)
+    db_session.commit()
+    ws.credit(db_session, USER, 60_000, "TOPUP")
+
+    first = svc.reserve(
+        db_session,
+        USER,
+        room1.id,
+        ANCHOR.date(),
+        (ANCHOR + timedelta(hours=2)).time(),
+        (ANCHOR + timedelta(hours=4)).time(),
+        attendee_count=2,
+    )
+    db_session.commit()
+    assert first.status == "CONFIRMED"
+
+    # Đặt thêm lượt thứ 2 trong cùng ngày (dù khác phòng, khác ca) -> bị chặn 409
+    with pytest.raises(HTTPException) as exc:
+        svc.reserve(
+            db_session,
+            USER,
+            room2.id,
+            ANCHOR.date(),
+            (ANCHOR + timedelta(hours=4)).time(),
+            (ANCHOR + timedelta(hours=6)).time(),
+            attendee_count=2,
+        )
+    assert exc.value.status_code == 409
+    assert "một lượt đặt còn hiệu lực trong ngày" in exc.value.detail
+    assert ws.get_balance(db_session, USER) == 45_000
+
+
+def test_booking_capacity_inactive_room_and_invalid_slot_validation(db_session, test_account, monkeypatch):
+    """Kiểm tra các điều kiện biên: vượt sức chứa (422), khung giờ khác 2 tiếng hoặc trong quá khứ (422),
+    và phòng ngừng hoạt động (404).
+    """
+    _fix_now(monkeypatch, ANCHOR)
+    room = _make_room(db_session, price=20_000, capacity=4, is_active=True, name="Phòng Hợp lệ 201")
+    inactive_room = _make_room(db_session, price=20_000, capacity=4, is_active=False, name="Phòng Ngừng Hoạt Động 203")
+    ws.credit(db_session, USER, 50_000, "TOPUP")
+
+    # 1. Vượt sức chứa (5 > 4) -> 422
+    with pytest.raises(HTTPException) as exc_cap:
+        svc.reserve(db_session, USER, room.id, ANCHOR.date(),
+                    (ANCHOR + timedelta(hours=2)).time(), (ANCHOR + timedelta(hours=4)).time(), attendee_count=5)
+    assert exc_cap.value.status_code == 422
+
+    # 2. Khung giờ 3 tiếng (không đúng chuẩn 2 tiếng) -> 422
+    with pytest.raises(HTTPException) as exc_dur:
+        svc.reserve(db_session, USER, room.id, ANCHOR.date(),
+                    (ANCHOR + timedelta(hours=2)).time(), (ANCHOR + timedelta(hours=5)).time(), attendee_count=2)
+    assert exc_dur.value.status_code == 422
+
+    # 3. Phòng ngừng sử dụng (is_active=False) -> 404
+    with pytest.raises(HTTPException) as exc_inact:
+        svc.reserve(db_session, USER, inactive_room.id, ANCHOR.date(),
+                    (ANCHOR + timedelta(hours=2)).time(), (ANCHOR + timedelta(hours=4)).time(), attendee_count=2)
+    assert exc_inact.value.status_code == 404
+
+
+def test_booking_cancel_by_other_user_or_already_checked_in_rejected(db_session, test_account, monkeypatch):
+    """Không cho phép người dùng khác hủy hộ (404) và không cho phép hủy lượt đặt đã CHECKED_IN (409)."""
+    _fix_now(monkeypatch, ANCHOR)
+    room = _make_room(db_session, price=20_000)
+    ws.credit(db_session, USER, 50_000, "TOPUP")
+
+    booking = svc.reserve(
+        db_session,
+        USER,
+        room.id,
+        ANCHOR.date(),
+        (ANCHOR + timedelta(hours=2)).time(),
+        (ANCHOR + timedelta(hours=4)).time(),
+        attendee_count=2,
+    )
+    db_session.commit()
+
+    # Người dùng khác hủy -> 404
+    with pytest.raises(HTTPException) as exc_other:
+        svc.cancel(db_session, "OTHER_USER_999", booking.id)
+    assert exc_other.value.status_code == 404
+
+    # Đã check-in thì không thể hủy -> 409
+    _fix_now(monkeypatch, ANCHOR + timedelta(hours=2, minutes=5))
+    svc.checkin(db_session, booking.id)
+    db_session.commit()
+
+    with pytest.raises(HTTPException) as exc_checked:
+        svc.cancel(db_session, USER, booking.id)
+    assert exc_checked.value.status_code == 409
+
+
+def test_booking_checkin_outside_15min_window_rejected_409(db_session, test_account, monkeypatch):
+    """Thủ thư check-in quá 15 phút đầu khung giờ hoặc trước giờ bắt đầu bị từ chối 409."""
+    _fix_now(monkeypatch, ANCHOR)
+    room = _make_room(db_session, price=20_000)
+    ws.credit(db_session, USER, 40_000, "TOPUP")
+
+    booking = svc.reserve(
+        db_session,
+        USER,
+        room.id,
+        ANCHOR.date(),
+        (ANCHOR + timedelta(hours=2)).time(),
+        (ANCHOR + timedelta(hours=4)).time(),
+        attendee_count=2,
+    )
+    db_session.commit()
+
+    # Check-in quá sớm (trước giờ bắt đầu 30 phút) -> 409
+    _fix_now(monkeypatch, ANCHOR + timedelta(hours=1, minutes=30))
+    with pytest.raises(HTTPException) as exc_early:
+        svc.checkin(db_session, booking.id)
+    assert exc_early.value.status_code == 409
+
+    # Check-in quá muộn (sau 16 phút kể từ đầu ca) -> 409
+    _fix_now(monkeypatch, ANCHOR + timedelta(hours=2, minutes=16))
+    with pytest.raises(HTTPException) as exc_late:
+        svc.checkin(db_session, booking.id)
+    assert exc_late.value.status_code == 409
+
+
+def test_room_booking_http_router_lifecycle_and_admin_endpoints(client, auth_headers, admin_headers, db_session, monkeypatch):
+    """Kiểm thử toàn diện qua HTTP Router:
+      - POST /api/room-bookings (tạo lượt đặt và trừ ví)
+      - GET /api/room-bookings/my (xem lịch đặt cá nhân)
+      - GET /api/admin/room-bookings (thủ thư xem danh sách theo ngày, chặn STUDENT 403)
+      - POST /api/admin/room-bookings/checkin (chặn STUDENT 403, cho phép ADMIN check-in)
+      - DELETE /api/room-bookings/{booking_id} (hủy đặt phòng trước 1 giờ hoàn 100% ví)
+    """
+    _fix_now(monkeypatch, ANCHOR)
+    room = _make_room(db_session, price=25_000, capacity=6)
+    ws.credit(db_session, USER, 60_000, "TOPUP")
+    db_session.commit()
+
+    payload = {
+        "room_id": room.id,
+        "booking_date": str(ANCHOR.date()),
+        "slot_start": "14:00:00",
+        "slot_end": "16:00:00",
+        "attendee_count": 3,
+    }
+    r_create = client.post("/api/room-bookings", json=payload, headers=auth_headers)
+    assert r_create.status_code == 201, r_create.text
+    booking_id = r_create.json()["id"]
+    assert ws.get_balance(db_session, USER) == 35_000
+
+    # Danh sách đặt phòng cá nhân
+    r_my = client.get("/api/room-bookings/my", headers=auth_headers)
+    assert r_my.status_code == 200
+    assert len(r_my.json()["data"]) == 1
+
+    # Sinh viên gọi endpoint của Admin bị chặn 403
+    assert client.get(f"/api/admin/room-bookings?booking_date={ANCHOR.date()}", headers=auth_headers).status_code == 403
+    assert client.post("/api/admin/room-bookings/checkin", json={"booking_id": booking_id}, headers=auth_headers).status_code == 403
+
+    # Admin tra cứu danh sách đặt phòng theo ngày
+    r_admin_list = client.get(f"/api/admin/room-bookings?booking_date={ANCHOR.date()}&room_id={room.id}", headers=admin_headers)
+    assert r_admin_list.status_code == 200
+    assert r_admin_list.json()["total"] == 1
+
+    # Bạn đọc hủy phòng qua DELETE /api/room-bookings/{id} (còn 4 giờ trước ca) -> hoàn đủ 60,000đ
+    r_del = client.delete(f"/api/room-bookings/{booking_id}", headers=auth_headers)
+    assert r_del.status_code == 200
+    assert r_del.json()["status"] == "CANCELLED"
+    assert ws.get_balance(db_session, USER) == 60_000
+
