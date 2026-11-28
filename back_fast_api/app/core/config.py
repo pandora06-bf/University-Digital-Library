@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     SMTP_FROM: str = ""
     SMTP_SSL: bool = False
     SMTP_STARTTLS: bool = True
+    # Có key thì gửi qua API HTTPS của Brevo thay cho SMTP (Render Free chặn cổng SMTP).
+    BREVO_API_KEY: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

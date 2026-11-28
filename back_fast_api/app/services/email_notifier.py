@@ -51,6 +51,32 @@ def is_deliverable(recipient):
         return False
 
 
+BREVO_URL = "https://api.brevo.com/v3/smtp/email"
+
+
+async def send_via_brevo(api_key, sender, recipient, subject, html, template):
+    """Gửi qua API HTTPS của Brevo (cổng 443). Render gói Free chặn cổng SMTP 25/465/587 nên
+    trên cloud phải dùng đường này; lỗi 4xx (sai key, người gửi chưa xác minh) không thử lại."""
+    import httpx
+
+    payload = {"sender": {"name": os.getenv("LIBRARY_NAME", "Thư viện Số TDTU"), "email": sender},
+               "to": [{"email": recipient}], "subject": subject, "htmlContent": html}
+    headers = {"api-key": api_key, "accept": "application/json"}
+    for attempt in range(1, 4):
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                response = await client.post(BREVO_URL, json=payload, headers=headers)
+        except httpx.HTTPError as exc:
+            log.warning("Brevo failed attempt %d/3 template=%s: %s", attempt, template, type(exc).__name__)
+            continue
+        if response.status_code < 300:
+            return True
+        log.warning("Brevo rejected template=%s status=%s body=%s", template, response.status_code, response.text[:300])
+        if response.status_code < 500:
+            return False
+    return False
+
+
 async def send_html(recipient, subject, template, context):
     if not recipient or not recipient.strip():
         log.info("Skip %s: user has no email", template)
@@ -62,6 +88,12 @@ async def send_html(recipient, subject, template, context):
 
     smtp_settings = Settings(_env_ignore_empty=True)
     sender = smtp_settings.SMTP_FROM or os.getenv("MAIL_FROM")
+    if smtp_settings.BREVO_API_KEY:
+        if not sender:
+            log.warning("Email not sent: BREVO_API_KEY set but SMTP_FROM (sender) missing (%s)", template)
+            return False
+        html = render_template(template, **context)
+        return await send_via_brevo(smtp_settings.BREVO_API_KEY, sender, recipient.strip(), subject, html, template)
     host = smtp_settings.SMTP_HOST or os.getenv("MAIL_SERVER")
     if not host or not sender:
         log.warning("Email not sent: SMTP_HOST/SMTP_FROM not configured (%s)", template)
