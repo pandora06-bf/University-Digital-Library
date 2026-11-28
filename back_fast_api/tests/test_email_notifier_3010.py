@@ -235,6 +235,63 @@ def test_brevo_retries_network_error_but_not_client_error(monkeypatch):
     assert len(calls) == 1  # sai key: không thử lại vô ích
 
 
+class _JsonResponse(_FakeResponse):
+    def __init__(self, status_code, data):
+        super().__init__(status_code, str(data))
+        self._data = data
+
+    def json(self):
+        return self._data
+
+
+def _relay_env(monkeypatch):
+    monkeypatch.setenv("MAIL_RELAY_URL", "https://script.google.com/macros/s/test/exec")
+    monkeypatch.setenv("MAIL_RELAY_SECRET", "relay-secret-1234567890")
+    monkeypatch.setenv("BREVO_API_KEY", "test-key")  # relay được ưu tiên hơn Brevo và SMTP
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_FROM", "library@example.edu.vn")
+
+
+def test_gmail_relay_preferred_and_sends_secret(monkeypatch):
+    _relay_env(monkeypatch)
+    calls = []
+    _fake_httpx(monkeypatch, [_JsonResponse(200, {"ok": True, "remaining": 99})], calls)
+    with patch("fastapi_mail.FastMail") as fast_mail, \
+            patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "Biên lai", "receipt.html", {})) is True
+        fast_mail.assert_not_called()
+    assert len(calls) == 1 and calls[0]["url"] == "https://script.google.com/macros/s/test/exec"
+    body = calls[0]["json"]
+    assert (body["secret"], body["to"], body["subject"], body["html"]) == (
+        "relay-secret-1234567890", "reader@example.edu.vn", "Biên lai", "<p>Hi</p>")
+
+
+def test_gmail_relay_unauthorized_not_retried_but_script_error_is(monkeypatch):
+    _relay_env(monkeypatch)
+    calls = []
+    _fake_httpx(monkeypatch, [_JsonResponse(200, {"ok": False, "error": "unauthorized"})], calls)
+    with patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "S", "receipt.html", {})) is False
+    assert len(calls) == 1
+
+    calls.clear()
+    _fake_httpx(monkeypatch, [_JsonResponse(200, {"ok": False, "retry": True, "error": "busy"}),
+                              _JsonResponse(200, {"ok": True})], calls)
+    with patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "S", "receipt.html", {})) is True
+    assert len(calls) == 2
+
+
+def test_gmail_relay_requires_secret(monkeypatch):
+    _relay_env(monkeypatch)
+    monkeypatch.setenv("MAIL_RELAY_SECRET", "")
+    calls = []
+    _fake_httpx(monkeypatch, [], calls)
+    with patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "S", "receipt.html", {})) is False
+    assert calls == []
+
+
 def test_reserved_domain_is_skipped_without_smtp(monkeypatch):
     """@library.local (tài khoản mẫu) không gửi được: bỏ qua êm, không gọi SMTP, không ném lỗi."""
     monkeypatch.setenv("SMTP_HOST", "smtp.example.test")

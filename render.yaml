@@ -55,6 +55,10 @@ services:
         sync: false
       - key: BREVO_API_KEY          # Render Free chặn cổng SMTP → gửi email qua API HTTPS của Brevo; SMTP_FROM = người gửi đã xác minh trên Brevo
         sync: false
+      - key: MAIL_RELAY_URL         # Google Apps Script (back_fast_api/scripts/gmail_relay.gs) gửi bằng Gmail; ưu tiên hơn Brevo/SMTP
+        sync: false
+      - key: MAIL_RELAY_SECRET      # trùng RELAY_SECRET trong Script Properties
+        sync: false
       - key: BANK_BIN
         sync: false
       - key: BANK_ACCOUNT_NO

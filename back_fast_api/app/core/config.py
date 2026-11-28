@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     SMTP_STARTTLS: bool = True
     # Có key thì gửi qua API HTTPS của Brevo thay cho SMTP (Render Free chặn cổng SMTP).
     BREVO_API_KEY: str = ""
+    # Ưu tiên cao nhất: gửi qua Google Apps Script (scripts/gmail_relay.gs) bằng Gmail của thư viện.
+    MAIL_RELAY_URL: str = ""
+    MAIL_RELAY_SECRET: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

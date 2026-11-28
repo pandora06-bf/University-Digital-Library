@@ -77,6 +77,33 @@ async def send_via_brevo(api_key, sender, recipient, subject, html, template):
     return False
 
 
+async def send_via_relay(url, secret, recipient, subject, html, template):
+    """Gửi qua Google Apps Script (scripts/gmail_relay.gs) chạy dưới Gmail của thư viện: HTTPS cổng 443,
+    không cần SMTP. Apps Script trả 302 sang googleusercontent nên phải theo redirect để đọc kết quả."""
+    import httpx
+
+    payload = {"secret": secret, "to": recipient, "subject": subject, "html": html,
+               "name": os.getenv("LIBRARY_NAME", "Thư viện Số TDTU")}
+    for attempt in range(1, 4):
+        try:
+            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+                response = await client.post(url, json=payload)
+        except httpx.HTTPError as exc:
+            log.warning("Mail relay failed attempt %d/3 template=%s: %s", attempt, template, type(exc).__name__)
+            continue
+        try:
+            result = response.json()
+        except ValueError:
+            result = {}
+        if response.status_code < 300 and result.get("ok") is True:
+            return True
+        log.warning("Mail relay rejected template=%s status=%s error=%s", template, response.status_code,
+                    str(result.get("error") or response.text)[:300])
+        if response.status_code < 500 and result.get("retry") is not True:
+            return False
+    return False
+
+
 async def send_html(recipient, subject, template, context):
     if not recipient or not recipient.strip():
         log.info("Skip %s: user has no email", template)
@@ -87,6 +114,13 @@ async def send_html(recipient, subject, template, context):
     from app.core.config import Settings
 
     smtp_settings = Settings(_env_ignore_empty=True)
+    if smtp_settings.MAIL_RELAY_URL:
+        if not smtp_settings.MAIL_RELAY_SECRET:
+            log.warning("Email not sent: MAIL_RELAY_URL set but MAIL_RELAY_SECRET missing (%s)", template)
+            return False
+        html = render_template(template, **context)
+        return await send_via_relay(smtp_settings.MAIL_RELAY_URL, smtp_settings.MAIL_RELAY_SECRET,
+                                    recipient.strip(), subject, html, template)
     sender = smtp_settings.SMTP_FROM or os.getenv("MAIL_FROM")
     if smtp_settings.BREVO_API_KEY:
         if not sender:
