@@ -15,8 +15,8 @@ services:
         value: "false"
       - key: RUN_SCHEDULER          # gói Free không có Background Worker → chạy JOB-01..09 trong API
         value: "true"
-      - key: RUN_SEEDER             # nạp sách/tài khoản mẫu; tắt (false) sau lần deploy đầu nếu muốn
-        value: "true"
+      - key: RUN_SEEDER             # KHÔNG bật trên database chính: seeder đặt lại ví và phiếu mẫu, làm mất thao tác thật
+        value: "false"
       - key: TZ
         value: Asia/Ho_Chi_Minh
       - key: SECRET_KEY
@@ -60,6 +60,12 @@ services:
       - key: SMTP_PASSWORD
         sync: false
       - key: SMTP_FROM
+        sync: false
+      - key: BREVO_API_KEY          # Render Free chặn cổng SMTP → gửi email qua API HTTPS của Brevo; SMTP_FROM = người gửi đã xác minh trên Brevo
+        sync: false
+      - key: MAIL_RELAY_URL         # Google Apps Script (back_fast_api/scripts/gmail_relay.gs) gửi bằng Gmail; ưu tiên hơn Brevo/SMTP
+        sync: false
+      - key: MAIL_RELAY_SECRET      # trùng RELAY_SECRET trong Script Properties
         sync: false
       - key: BANK_BIN
         sync: false
