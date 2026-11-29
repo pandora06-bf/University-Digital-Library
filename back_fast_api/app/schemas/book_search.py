@@ -54,9 +54,11 @@ class BookSearchItemResponse(BaseModel):
             "total_copies": int(getattr(data, "total_copies", 0) or 0),
             "available_copies": int(getattr(data, "available_copies", 0) or 0),
             "cover_image_path": getattr(data, "cover_image_path", None),
-            "category_name": getattr(category, "category_name", None) if category else None,
+            # Match validation_alias=AliasPath("category", "category_name")
+            "category": {"category_name": getattr(category, "category_name", None)} if category else None,
             "book_type": data.book_type,
-            "published_year": getattr(data, "publication_year", None),
+            # Match validation_alias="publication_year"
+            "publication_year": getattr(data, "publication_year", None),
             "category_id": getattr(data, "category_id", None),
             "subject_id": getattr(data, "subject_id", None),
             "subject_code": getattr(data, "subject_code", None),
