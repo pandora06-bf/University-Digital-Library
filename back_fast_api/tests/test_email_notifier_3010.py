@@ -300,3 +300,46 @@ def test_reserved_domain_is_skipped_without_smtp(monkeypatch):
         assert asyncio.run(email.send_html("sv52400011@library.local", "S", "due_reminder.html", {})) is False
         fast_mail.assert_not_called()
     assert email.is_deliverable("reader@example.edu.vn") is True
+
+
+def _capture_send(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(email, "send_sync", lambda recipient, subject, template, context: sent.update(
+        html=email.render_template(template, **context), subject=subject) or True)
+    return sent
+
+
+def test_all_transactional_templates_use_full_layout(monkeypatch):
+    """Mọi email đều cùng khung lịch sự như biên lai mượn: thẻ trắng, tiêu đề, bảng thông tin, nút, chân trang."""
+    monkeypatch.setenv("LIBRARY_URL", "https://library.example.edu.vn")
+    monkeypatch.setenv("SUPPORT_EMAIL", "library@example.edu.vn")
+    sent = _capture_send(monkeypatch)
+    from datetime import date
+    from decimal import Decimal
+
+    cases = [
+        (lambda: email.send_incident_notice("r@example.edu.vn", "Nguyễn Văn A", 2, "BOOK_DAMAGED", "75000.00"),
+         ["BIÊN BẢN SỰ CỐ", "BB-2", "Tài liệu bị hư hỏng", "75.000 VNĐ"], ["BOOK_DAMAGED", "75000.00"]),
+        (lambda: email.send_incident_notice("r@example.edu.vn", "A", 3, "BOOK_LOST", Decimal("150000")),
+         ["Mất tài liệu", "150.000 VNĐ"], ["BOOK_LOST"]),
+        (lambda: email.send_fine_paid("r@example.edu.vn", "A", "50000.00", 70000),
+         ["XÁC NHẬN THANH TOÁN", "50.000 VNĐ", "70.000 VNĐ"], ["50000.00"]),
+        (lambda: email.send_room_booking("r@example.edu.vn", "A", 12, "Phòng học nhóm 01", date(2026, 11, 30),
+                                         "14:00:00-16:00:00"),
+         ["XÁC NHẬN ĐẶT PHÒNG", "30/11/2026", "14:00 – 16:00", "Phòng học nhóm 01", "/rooms"], ["14:00:00"]),
+        (lambda: email.send_temporary_password("r@example.edu.vn", "A", "52400099", "Tmp#1234"),
+         ["THÔNG TIN TÀI KHOẢN", "52400099", "Tmp#1234", "/login"], []),
+        (lambda: email.send_support_reply("r@example.edu.vn", "A", 7, "Hỏi giờ mở cửa", "7:00 – 21:00"),
+         ["PHẢN HỒI HỖ TRỢ", "Hỏi giờ mở cửa", "7:00 – 21:00"], []),
+    ]
+    for send, must_have, must_not in cases:
+        assert send() is True
+        html = sent["html"]
+        for marker in ("border-top:5px solid", "Xin chào", "Cần hỗ trợ?", "Email tự động từ", *must_have):
+            assert marker in html, (sent["subject"], marker)
+        for raw in must_not:
+            assert raw not in html, (sent["subject"], raw)
+
+    html = email.render_template("topup_confirmed.html", **email.context_base("A"), amount="70.000 VNĐ",
+                                 balance="120.000 VNĐ")
+    assert "XÁC NHẬN NẠP TIỀN" in html and "120.000 VNĐ" in html
