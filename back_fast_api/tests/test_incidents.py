@@ -207,3 +207,158 @@ def test_admin_incident_router_endpoints(client, db_session, test_account):
     assert len(res_json["data"]) >= 1
     assert res_json["data"][0]["user_code"] == user.user_code
 
+
+def test_record_incident_book_damaged_with_overdue(db_session, test_account):
+    """Báo hỏng sách (BOOK_DAMAGED) khi phiếu mượn đã quá hạn 2 ngày:
+    tiền phạt = 100% giá bìa + 2 * 5,000đ phạt quá hạn; loan chuyển RETURNED, bản sao RETIRED, khóa mượn.
+    """
+    user = db_session.query(User).filter_by(account_id=test_account.id).first()
+    book, copy = _make_book_with_copy(db_session, price=90_000, barcode="BC-DMG-OVERDUE-01")
+    loan = _make_active_loan(db_session, user.user_code, book.id, copy.copy_barcode, overdue_days=2)
+
+    result = svc.record_incident(db_session, loan.id, "BOOK_DAMAGED", "Gãy gáy và rách bìa sau khi mượn quá hạn")
+    db_session.commit()
+
+    assert result["type"] == "BOOK_DAMAGED"
+    assert Decimal(result["penalty_amount"]) == Decimal("100000")  # 90,000 + 2 * 5,000
+    assert result["loan_status"] == "RETURNED"
+
+    db_session.refresh(copy)
+    db_session.refresh(user)
+    assert copy.status == "RETIRED"
+    assert user.is_borrowing_blocked is True
+    assert Decimal(user.total_fines) == Decimal("100000")
+
+
+def test_record_incident_with_existing_unpaid_fine_does_not_double_charge_overdue(db_session, test_account):
+    """Khi phiếu quá hạn 4 ngày đã được JOB-01 tạo bản ghi Fine UNPAID (20,000đ) trước đó,
+    lập biên bản BOOK_LOST (giá sách 100,000đ) chỉ cộng thêm phần giá bìa 100,000đ vào cùng bản ghi Fine
+    (tổng Fine = 120,000đ), tuyệt đối không tính trùng 2 lần tiền phạt quá hạn 20,000đ.
+    """
+    user = db_session.query(User).filter_by(account_id=test_account.id).first()
+    book, copy = _make_book_with_copy(db_session, price=100_000, barcode="BC-EXISTING-FINE-01")
+    loan = _make_active_loan(db_session, user.user_code, book.id, copy.copy_barcode, overdue_days=4)
+
+    # Giả lập JOB-01 đã ghi nhận 4 ngày quá hạn = 20,000đ trước đó
+    existing_fine = Fine(
+        loan_id=loan.id,
+        user_code=user.user_code,
+        overdue_days=4,
+        fine_rate=Decimal("5000"),
+        total_amount=Decimal("20000"),
+        payment_status="UNPAID",
+    )
+    db_session.add(existing_fine)
+    user.total_fines = Decimal("20000")
+    db_session.commit()
+
+    result = svc.record_incident(db_session, loan.id, "BOOK_LOST", "Mất sách sau khi đã có phiếu phạt JOB-01")
+    db_session.commit()
+
+    # Phần cộng thêm chỉ là 100,000đ (vì 20,000đ quá hạn đã nằm trong existing_fine)
+    assert Decimal(result["penalty_amount"]) == Decimal("100000")
+    db_session.refresh(existing_fine)
+    db_session.refresh(user)
+    assert Decimal(existing_fine.total_amount) == Decimal("120000")
+    assert Decimal(user.total_fines) == Decimal("120000")
+    assert db_session.query(Fine).filter_by(loan_id=loan.id).count() == 1
+
+
+def test_record_incident_rejects_when_existing_fine_already_paid_409(db_session, test_account):
+    """Nếu phiếu mượn đã có bản ghi Fine ở trạng thái PAID thì chặn 409 để đối soát trước khi lập sự cố."""
+    user = db_session.query(User).filter_by(account_id=test_account.id).first()
+    book, copy = _make_book_with_copy(db_session, price=100_000, barcode="BC-PAID-FINE-01")
+    loan = _make_active_loan(db_session, user.user_code, book.id, copy.copy_barcode, overdue_days=2)
+
+    paid_fine = Fine(
+        loan_id=loan.id,
+        user_code=user.user_code,
+        overdue_days=2,
+        fine_rate=Decimal("5000"),
+        total_amount=Decimal("10000"),
+        payment_status="PAID",
+    )
+    db_session.add(paid_fine)
+    db_session.commit()
+
+    with pytest.raises(HTTPException) as exc:
+        svc.record_incident(db_session, loan.id, "BOOK_LOST", "Báo mất khi phạt cũ đã PAID")
+    assert exc.value.status_code == 409
+    assert "đã thanh toán" in exc.value.detail
+
+
+def test_record_incident_not_found_returned_loan_and_missing_barcode_validation(db_session, test_account):
+    """Kiểm tra các trường hợp biên:
+      - loan_id không tồn tại -> 404
+      - Phiếu đã RETURNED -> 409
+      - Phiếu không gắn copy_barcode (ví dụ eBook) -> 409
+    """
+    user = db_session.query(User).filter_by(account_id=test_account.id).first()
+    book, copy = _make_book_with_copy(db_session, price=80_000, barcode="BC-EDGE-01")
+
+    # 1. Loan không tồn tại -> 404
+    with pytest.raises(HTTPException) as exc_404:
+        svc.record_incident(db_session, 999999, "BOOK_LOST", "Không tồn tại")
+    assert exc_404.value.status_code == 404
+
+    # 2. Phiếu đã trả (RETURNED) -> 409
+    returned_loan = _make_active_loan(db_session, user.user_code, book.id, copy.copy_barcode, overdue_days=0)
+    returned_loan.loan_status = "RETURNED"
+    returned_loan.return_date = datetime.utcnow()
+    db_session.commit()
+    with pytest.raises(HTTPException) as exc_ret:
+        svc.record_incident(db_session, returned_loan.id, "BOOK_LOST", "Phiếu đã trả")
+    assert exc_ret.value.status_code == 409
+
+    # 3. Phiếu không gắn copy_barcode -> 409
+    no_barcode_loan = Loan(
+        user_code=user.user_code,
+        book_id=book.id,
+        copy_barcode=None,
+        loan_type="EBOOK",
+        loan_status="BORROWED",
+        loan_code="PM-NO-BC-01",
+        borrow_date=datetime.utcnow() - timedelta(days=2),
+        due_date=datetime.utcnow() + timedelta(days=5),
+    )
+    db_session.add(no_barcode_loan)
+    db_session.commit()
+    with pytest.raises(HTTPException) as exc_nobc:
+        svc.record_incident(db_session, no_barcode_loan.id, "BOOK_LOST", "Không có barcode")
+    assert exc_nobc.value.status_code == 409
+
+
+def test_admin_incident_endpoints_reject_student_and_unauthenticated(client, auth_headers):
+    """Phân quyền API sự cố: Bạn đọc thường (STUDENT) gọi bị chặn 403, không đăng nhập bị chặn 401."""
+    payload = {"loan_id": 1, "incident_type": "BOOK_LOST", "description": "Test phân quyền"}
+    assert client.post("/api/admin/loans/incident", json=payload).status_code == 401
+    assert client.get("/api/admin/incidents").status_code == 401
+    assert client.post("/api/admin/loans/incident", json=payload, headers=auth_headers).status_code == 403
+    assert client.get("/api/admin/incidents", headers=auth_headers).status_code == 403
+
+
+def test_incident_debt_paid_by_wallet_unlocks_borrowing(client, auth_headers, db_session, test_account):
+    """Luồng tích hợp: Sau khi bị lập biên bản mất sách (tài khoản bị khóa + phát sinh nợ bồi thường),
+    bạn đọc nạp ví và thanh toán qua POST /api/fines/pay-by-wallet -> xóa hết nợ và mở khóa quyền mượn.
+    """
+    from app.services import wallet_service as ws
+
+    user = db_session.query(User).filter_by(account_id=test_account.id).first()
+    book, copy = _make_book_with_copy(db_session, price=75_000, barcode="BC-PAY-INC-01")
+    loan = _make_active_loan(db_session, user.user_code, book.id, copy.copy_barcode, overdue_days=0)
+
+    svc.record_incident(db_session, loan.id, "BOOK_LOST", "Làm mất sách, thanh toán qua ví")
+    ws.credit(db_session, user.user_code, 100_000, "TOPUP")
+    db_session.commit()
+
+    r_pay = client.post("/api/fines/pay-by-wallet", headers=auth_headers)
+    assert r_pay.status_code == 200, r_pay.text
+    assert r_pay.json()["amount_paid"] == 75_000
+    assert r_pay.json()["balance_after"] == 25_000
+    assert r_pay.json()["is_borrowing_blocked"] is False
+
+    db_session.refresh(user)
+    assert Decimal(user.total_fines) == Decimal("0")
+    assert user.is_borrowing_blocked is False
+
+
