@@ -265,3 +265,116 @@ def test_webhook_duplicate_bank_tx_id_preserves_single_credit(client, auth_heade
     # Số dư ví chỉ cộng đúng 20,000đ, không nhân đôi hay nhân ba
     wallet = client.get("/api/wallet", headers=auth_headers).json()
     assert wallet["balance"] == 20_000
+
+
+# ---------------------------------------------------------------- trả phạt bằng ví (4-02 / UC10 / UC16)
+def _seed_unpaid_fine(db_session, user_code=USER, amount=35_000, overdue_days=7):
+    from decimal import Decimal
+    from datetime import datetime
+    from app.models.book import Book
+    from app.models.fine import Fine
+    from app.models.loan import Loan
+    from app.models.user import User
+
+    user = db_session.query(User).filter_by(user_code=user_code).one()
+    user.total_fines = Decimal(str(amount))
+    user.is_borrowing_blocked = True
+
+    book = Book(title="Sách Kiểm Thử Trả Phạt Ví", author="Tester", publisher="TDTU",
+                publication_year=2025, price=80_000, book_type="PRINTED", available_stock=1)
+    db_session.add(book)
+    db_session.flush()
+
+    now = datetime.utcnow()
+    loan = Loan(user_code=user_code, book_id=book.id, loan_type="PHYSICAL", loan_status="RETURNED",
+                loan_code=f"PM-WAL-FINE-{loan_seq(db_session)}",
+                borrow_date=now - timedelta(days=21), due_date=now - timedelta(days=overdue_days))
+    db_session.add(loan)
+    db_session.flush()
+
+    fine = Fine(loan_id=loan.id, user_code=user_code, overdue_days=overdue_days,
+                fine_rate=Decimal("5000"), total_amount=Decimal(str(amount)), payment_status="UNPAID")
+    db_session.add(fine)
+    db_session.commit()
+    return user, fine
+
+
+def loan_seq(db_session):
+    from app.models.loan import Loan
+    return db_session.query(Loan).count() + 1
+
+
+def test_pay_fines_by_wallet_success_unlocks_account_and_marks_fines_paid(client, auth_headers, db_session, test_account):
+    """UC10 / UC16 (4-02): Thanh toán toàn bộ nợ phạt bằng tài khoản dịch vụ qua POST /api/fines/pay-by-wallet.
+    Đảm bảo trong 1 transaction: trừ ví (FINE_PAYMENT), tạo FinePayment(WALLET), đổi Fine -> PAID,
+    đưa total_fines = 0 và tự động mở khóa quyền mượn (is_borrowing_blocked = False).
+    """
+    from decimal import Decimal
+    from app.models.fine import FinePayment
+
+    ws.credit(db_session, USER, 100_000, "TOPUP")
+    user, fine = _seed_unpaid_fine(db_session, user_code=USER, amount=35_000, overdue_days=7)
+
+    r = client.post("/api/fines/pay-by-wallet", headers=auth_headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["amount_paid"] == 35_000
+    assert body["balance_after"] == 65_000
+    assert body["total_fines"] == 0
+    assert body["is_borrowing_blocked"] is False
+
+    db_session.refresh(user)
+    db_session.refresh(fine)
+    assert user.total_fines == Decimal("0")
+    assert user.is_borrowing_blocked is False
+    assert fine.payment_status == "PAID"
+    assert _balance(client, auth_headers) == 65_000
+
+    payment = db_session.query(FinePayment).filter_by(user_code=USER, payment_method="WALLET").one()
+    assert Decimal(payment.amount_paid) == Decimal("35000")
+    fine_tx = db_session.query(WalletTxn).filter_by(user_code=USER, txn_type="FINE_PAYMENT").one()
+    assert fine_tx.amount == -35_000 and fine_tx.balance_after == 65_000
+
+
+def test_pay_fines_by_wallet_insufficient_balance_returns_402(client, auth_headers, db_session, test_account):
+    """Số dư ví nhỏ hơn tổng nợ phạt -> trả 402 kèm số tiền thiếu, không trừ ví và giữ nguyên trạng thái khóa."""
+    from decimal import Decimal
+    from app.services.fine_wallet_service import pay_all_fines
+
+    ws.credit(db_session, USER, 15_000, "TOPUP")
+    user, fine = _seed_unpaid_fine(db_session, user_code=USER, amount=40_000, overdue_days=8)
+
+    with pytest.raises(HTTPException) as exc:
+        pay_all_fines(db_session, USER)
+    assert exc.value.status_code == 402
+    assert exc.value.detail["missing"] == 25_000
+    assert ws.get_balance(db_session, USER) == 15_000
+    db_session.refresh(user)
+    db_session.refresh(fine)
+    assert user.total_fines == Decimal("40000")
+    assert user.is_borrowing_blocked is True
+    assert fine.payment_status == "UNPAID"
+
+    r_http = client.post("/api/fines/pay-by-wallet", headers=auth_headers)
+    assert r_http.status_code == 402
+
+
+def test_pay_fines_by_wallet_when_no_unpaid_fine_returns_409(client, auth_headers, db_session, test_account):
+    """Khi không có nợ phạt (total_fines = 0) thì gọi trả phạt bằng ví trả về 409 Conflict."""
+    from app.services.fine_wallet_service import pay_all_fines
+
+    ws.credit(db_session, USER, 50_000, "TOPUP")
+    with pytest.raises(HTTPException) as exc:
+        pay_all_fines(db_session, USER)
+    assert exc.value.status_code == 409
+    assert ws.get_balance(db_session, USER) == 50_000
+
+    r_http = client.post("/api/fines/pay-by-wallet", headers=auth_headers)
+    assert r_http.status_code == 409
+
+
+def test_pay_fines_by_wallet_requires_authentication(client):
+    """Gọi POST /api/fines/pay-by-wallet không kèm JWT token bị từ chối 401."""
+    r = client.post("/api/fines/pay-by-wallet")
+    assert r.status_code == 401
+
