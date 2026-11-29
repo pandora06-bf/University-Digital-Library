@@ -161,9 +161,9 @@ export default function LoanManagement() {
   const looksLikeReaderCode = (code) =>
     /^(SV|GV|ADMIN|LIBRARIAN)[-_]/i.test(String(code || '').trim());
 
-  const showReturnSlip = (slip, extraNote) => {
+  const showReturnSlip = (slip, extraNote, { preserveInput = false } = {}) => {
     setReturnHint('');
-    setReturnBarcode(slip.copy_barcode);
+    if (!preserveInput) setReturnBarcode(slip.copy_barcode);
     setReturnSlip(slip);
     setReturnBookScanned(true);
     const who = slip.full_name ? `${slip.full_name} (${slip.user_code})` : slip.user_code;
@@ -236,11 +236,13 @@ export default function LoanManagement() {
         const { data } = await axiosInstance.get('/api/admin/loans/active-return', {
           params: { barcode },
         });
+        setReturnBarcode(reader.user_code);
         showReturnSlip(
           data,
           active.length === 1
-            ? null
-            : `${targetCode} có ${active.length} cuốn đang mượn. Thẻ này là ${barcode}; trả các mã còn lại ở lần sau.`
+            ? `${reader.user_code}: đang giữ nguyên mã bạn đọc trên ô tra cứu.`
+            : `${targetCode} có ${active.length} cuốn đang mượn. Đang giữ nguyên MSSV trên ô tra cứu; thẻ dưới đang mở cuốn ${barcode}.`,
+          { preserveInput: true }
         );
       } catch (error) {
         setReturnSlip(null);
@@ -604,7 +606,7 @@ export default function LoanManagement() {
               autoFocus
               autoClear={false}
               autoRefocus
-              helperText="Quét mã vạch trên sách, hoặc nhập mã bạn đọc để lấy cuốn đang mượn."
+              helperText="Quét barcode sách để trả trực tiếp; nhập mã bạn đọc chỉ để tra người đang mượn."
             />
 
             {returnBookScanned ? (
@@ -649,7 +651,7 @@ export default function LoanManagement() {
                   {returnHint || 'Chưa có mã trả'}
                 </p>
                 {!returnHint && (
-                  <p className="text-xs text-slate-400 mt-1">Quét mã vạch hoặc nhập mã bạn đọc để hiện thẻ xác nhận.</p>
+                  <p className="text-xs text-slate-400 mt-1">Quét barcode sách để hiện thẻ xác nhận; mã bạn đọc chỉ dùng để tra cứu.</p>
                 )}
               </div>
             )}
