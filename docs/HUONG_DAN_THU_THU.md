@@ -23,8 +23,6 @@ Tài liệu ca trực trên cổng Admin. Sidebar đủ mục quản trị (khô
 - ⚠️ Web cloud và Docker local **dùng chung database thật**. Thử an toàn: mở modal / tra cứu rồi **Hủy**. **Xác nhận trả / thu phạt / gán ví / check-in / lập mất** sẽ đổi dữ liệu thật.
 - Phạt quá hạn tăng **5.000 ₫/ngày** (JOB-01 lúc 00:00), nên số tiền ở các bảng dưới là tại ngày **28/11/2026**.
 
-Script thuyết trình chi tiết: `docs/SCRIPT_THUYET_TRINH_ADMIN_FE.md`.
-
 ---
 
 ## 1. Tài khoản mẫu
@@ -84,9 +82,9 @@ Mật khẩu chung của bạn đọc mẫu: `User@123`. Tên đăng nhập củ
 
 ## 3. Quầy xuất mượn — `/admin/loans` (phải)
 
-1. Nhập **mã bạn đọc** → **Tra cứu** / Enter.  
-2. Xem phiếu chờ (`REQUESTED` / `PENDING_PICKUP`) nếu có. Không có phiếu chờ vẫn xuất trực tiếp.  
-3. Quét **mã vạch bản Sẵn sàng** (không nhập mã phiếu).  
+1. Nhập **mã bạn đọc** → **Tra cứu** / Enter.
+2. Xem phiếu chờ (`REQUESTED` / `PENDING_PICKUP`) nếu có. Không có phiếu chờ vẫn xuất trực tiếp.
+3. Quét **mã vạch bản Sẵn sàng** (không nhập mã phiếu).
 4. Ghi chú tình trạng khi giao (tuỳ chọn) → **Xác nhận xuất phiếu mượn**.
 
 | Thử | Mã | Kỳ vọng |
@@ -102,8 +100,8 @@ Bạn đọc nợ hoặc `is_borrowing_blocked` → không xuất. Bản không 
 
 ## 4. Quầy nhận trả — `/admin/loans` (trái)
 
-1. Quét **mã vạch sách đang mượn / quá hạn**, hoặc nhập mã bạn đọc nếu FE tra được phiếu active → Enter.  
-2. Chọn **Nguyên vẹn** hoặc **Hư hỏng / Mất sách**.  
+1. Quét **mã vạch sách đang mượn / quá hạn**, hoặc nhập mã bạn đọc nếu FE tra được phiếu active → Enter.
+2. Chọn **Nguyên vẹn** hoặc **Hư hỏng / Mất sách**.
 3. **Xác nhận trả sách** một lần.
 
 | Thử | Mã | Kỳ vọng |
@@ -114,13 +112,18 @@ Bạn đọc nợ hoặc `is_borrowing_blocked` → không xuất. Bản không 
 
 Trả lần 2 cùng mã → toast không còn phiếu — đúng nghiệp vụ. Mất/hỏng nặng: lập biên bản ở **Báo mất / Hỏng**, thu tiền ở **Thu phạt**.
 
+Lưu ý nghiệp vụ:
+
+- **Trả bình thường** = người mượn mang sách tới quầy → phiếu chuyển `RETURNED`, bản sao về `AVAILABLE`.
+- **Mất sách** = không có cuốn sách để nộp tại quầy; không đi theo nhánh trả thường. Hệ thống vẫn giữ **phiếu mượn** để làm căn cứ lập biên bản, cộng phạt và lưu lịch sử, nhưng phiếu sẽ chuyển sang `LOST` chứ không phải `RETURNED`.
+
 ---
 
 ## 5. Thu phạt — `/admin/fines`
 
-1. Nhập đúng **mã bạn đọc** (SV/GV) → **Tra cứu**. Bảng trống đến khi tra.  
-2. Lọc **Chưa thu** / **Đã hoàn tất**.  
-3. Lọc loại vi phạm (nếu cần): **Trễ hạn trả sách** · **Mất / hỏng sách** · **Phạt khác** (BE gắn loại theo biên bản sự cố, không đoán tay trên UI).  
+1. Nhập đúng **mã bạn đọc** (SV/GV) → **Tra cứu**. Bảng trống đến khi tra.
+2. Lọc **Chưa thu** / **Đã hoàn tất**.
+3. Lọc loại vi phạm (nếu cần): **Trễ hạn trả sách** · **Mất / hỏng sách** · **Phạt khác** (BE gắn loại theo biên bản sự cố, không đoán tay trên UI).
 4. **Thu tiền** → xác nhận tiền mặt **đủ toàn bộ** nợ một lần (không thu một phần).
 
 | Mã bạn đọc | Trạng thái (28/11/2026) |
@@ -139,25 +142,30 @@ Sau thu: `total_fines = 0`, mở khóa mượn (trừ khi còn sách quá hạn 
 
 ## 6. Báo mất / hỏng — `/admin/incidents`
 
-1. Bảng list + lọc **Tất cả / Mất sách / Hỏng nặng**. Trạng thái ghi nhận luôn **Đã ghi nhận** (không workflow PENDING).  
-2. **Lập biên bản** → tra **mã bạn đọc (SV hoặc GV) / mã phiếu / barcode** phiếu đang `BORROWED`/`OVERDUE` rồi Enter hoặc **Tra cứu** (UC15: người mượn có thể là giảng viên).  
-3. Chọn mất hoặc hỏng → mô tả → Lưu.  
+1. Bảng list + lọc **Tất cả / Mất sách / Hỏng nặng**. Trạng thái ghi nhận luôn **Đã ghi nhận** (không workflow PENDING).
+2. **Lập biên bản** → tra **mã bạn đọc (SV hoặc GV) / mã phiếu / barcode** phiếu đang `BORROWED`/`OVERDUE` rồi Enter hoặc **Tra cứu** (UC15: người mượn có thể là giảng viên).
+3. Chọn mất hoặc hỏng → mô tả → Lưu.
    - Sách **có giá bìa**: khoản bồi thường theo giá (± quá hạn) — form **không** cho sửa tay số tiền.  
-   - Sách **thiếu giá**: bắt buộc nhập số bồi thường thủ công.  
-4. Hệ thống cộng phạt, khóa mượn; mất → copy `LOST`, hỏng → copy `RETIRED`.  
-5. Thu tiền sang `/admin/fines?mssv=…`.  
+   - Sách **thiếu giá**: bắt buộc nhập số bồi thường thủ công.
+4. Hệ thống cộng phạt, khóa mượn; mất → **phiếu** `LOST` **+ copy** `LOST`, hỏng → **phiếu** `RETURNED` **+ copy** `RETIRED`.
+5. Thu tiền sang `/admin/fines?mssv=…`.
 
 Không dùng form **sửa tồn kho** để “báo mất” thay cho bước này.
+
+Diễn giải ngắn:
+
+- **Mất sách**: kết thúc phiếu theo nhánh mất sách, không phải trả thường.
+- **Hỏng nặng**: sách đã được mang về quầy nên phiếu có thể kết thúc `RETURNED`, còn bản sao chuyển `RETIRED` để ngừng lưu thông.
 
 **Biên bản đã ghi nhận:** `52400005` (mất `BC-003-01`, *Design Patterns*) — không lập lại trên phiếu này.
 
 **Lập biên bản mới** chỉ được trên phiếu đang `BORROWED` / `OVERDUE` và còn mã vạch:
 
-| Phiếu | Bạn đọc | Mã sách (barcode) | Đầu sách | Trạng thái |
-|-------|---------|-------------------|----------|------------|
-| **#5** | `52400009` Anh Tùng Mai | **`BC-005-01`** | *Introduction to Algorithms* (id `5`) | OVERDUE |
-| **#2** | `52400003` Bà Ngọc Lê | `BC-002-01` | *The Pragmatic Programmer* (id `2`) | OVERDUE |
-| **#1** | `52400001` Quý cô Phương Vũ | `BC-001-01` | *Clean Code* (id `1`) | BORROWED |
+| Phiếu  | Bạn đọc                     | Mã sách (barcode) | Đầu sách                              | Trạng thái |
+| ------ | --------------------------- | ----------------- | ------------------------------------- | ---------- |
+| **#5** | `52400009` Anh Tùng Mai     | `BC-005-01`       | *Introduction to Algorithms* (id `5`) | OVERDUE    |
+| **#2** | `52400003` Bà Ngọc Lê       | `BC-002-01`       | *The Pragmatic Programmer* (id `2`)   | OVERDUE    |
+| **#1** | `52400001` Quý cô Phương Vũ | `BC-001-01`       | *Clean Code* (id `1`)                 | BORROWED   |
 
 Cách làm: **Lập biên bản** → nhập `52400009` hoặc `5` hoặc `BC-005-01` (nếu form hỗ trợ) → chọn Mất / Hỏng → mở form rồi **Hủy** (giữ dữ liệu). Lưu thật sẽ khóa bạn đọc và cộng phạt.
 
@@ -213,8 +221,8 @@ Nút **Check-in mã đặt** → `/admin/rooms/checkin` (không có mục riêng
 
 ### `/admin/rooms/checkin`
 
-1. Chọn **ngày** → list booking ngày đó.  
-2. Check-in dòng `CONFIRMED` trong **15 phút đầu** khung giờ.  
+1. Chọn **ngày** → list booking ngày đó.
+2. Check-in dòng `CONFIRMED` trong **15 phút đầu** khung giờ.
 3. Ngoài cửa sổ / sai id → từ chối.
 
 Các lượt đặt có sẵn (`RB-001`…`RB-006`, ngày 23–27/11/2026) đều đã kết thúc (COMPLETED / CANCELLED / NO_SHOW). Muốn thử check-in: đăng nhập cổng bạn đọc (vd. `52400013`), đặt một slot sắp bắt đầu, rồi check-in trong **15 phút đầu** slot.
@@ -226,6 +234,7 @@ Các lượt đặt có sẵn (`RB-001`…`RB-006`, ngày 23–27/11/2026) đề
 ### `/admin/users`
 
 Thêm / sửa / khóa–mở (có lý do khóa) / đặt lại mật khẩu / import CSV·XLSX.  
+
 - Mã bạn đọc (MSSV / mã GV / mã thủ thư): **3–50** ký tự.  
 - **Username** đăng nhập (tuỳ chọn) khi tạo; để trống → hệ thống tạo `sv{mã}`.  
 - **Đặt lại mật khẩu** (icon chìa khóa):
@@ -236,9 +245,9 @@ Thêm / sửa / khóa–mở (có lý do khóa) / đặt lại mật khẩu / im
 
 ### `/admin/unmatched`
 
-1. Thẻ / lọc: **Chưa khớp** · **Đã khớp** · Tất cả.  
-2. **Gán** chọn mã bạn đọc → cộng ví thật; chỉ gán khi chưa có `assigned_user_code`.  
-3. Thử: mở Gán trên `FT26_UNMATCHED_002` (75.000 ₫) rồi **Hủy**.  
+1. Thẻ / lọc: **Chưa khớp** · **Đã khớp** · Tất cả.
+2. **Gán** chọn mã bạn đọc → cộng ví thật; chỉ gán khi chưa có `assigned_user_code`.
+3. Thử: mở Gán trên `FT26_UNMATCHED_002` (75.000 ₫) rồi **Hủy**.
 4. `FT26_UNMATCHED_001` (100.000 ₫) và `002` đang **Chưa khớp**. `FT26_UNMATCHED_003` (50.000 ₫) đã gán cho `52400011`.
 
 ---
