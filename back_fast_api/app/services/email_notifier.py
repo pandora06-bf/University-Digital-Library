@@ -51,6 +51,59 @@ def is_deliverable(recipient):
         return False
 
 
+BREVO_URL = "https://api.brevo.com/v3/smtp/email"
+
+
+async def send_via_brevo(api_key, sender, recipient, subject, html, template):
+    """Gửi qua API HTTPS của Brevo (cổng 443). Render gói Free chặn cổng SMTP 25/465/587 nên
+    trên cloud phải dùng đường này; lỗi 4xx (sai key, người gửi chưa xác minh) không thử lại."""
+    import httpx
+
+    payload = {"sender": {"name": os.getenv("LIBRARY_NAME", "Thư viện Số TDTU"), "email": sender},
+               "to": [{"email": recipient}], "subject": subject, "htmlContent": html}
+    headers = {"api-key": api_key, "accept": "application/json"}
+    for attempt in range(1, 4):
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                response = await client.post(BREVO_URL, json=payload, headers=headers)
+        except httpx.HTTPError as exc:
+            log.warning("Brevo failed attempt %d/3 template=%s: %s", attempt, template, type(exc).__name__)
+            continue
+        if response.status_code < 300:
+            return True
+        log.warning("Brevo rejected template=%s status=%s body=%s", template, response.status_code, response.text[:300])
+        if response.status_code < 500:
+            return False
+    return False
+
+
+async def send_via_relay(url, secret, recipient, subject, html, template):
+    """Gửi qua Google Apps Script (scripts/gmail_relay.gs) chạy dưới Gmail của thư viện: HTTPS cổng 443,
+    không cần SMTP. Apps Script trả 302 sang googleusercontent nên phải theo redirect để đọc kết quả."""
+    import httpx
+
+    payload = {"secret": secret, "to": recipient, "subject": subject, "html": html,
+               "name": os.getenv("LIBRARY_NAME", "Thư viện Số TDTU")}
+    for attempt in range(1, 4):
+        try:
+            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+                response = await client.post(url, json=payload)
+        except httpx.HTTPError as exc:
+            log.warning("Mail relay failed attempt %d/3 template=%s: %s", attempt, template, type(exc).__name__)
+            continue
+        try:
+            result = response.json()
+        except ValueError:
+            result = {}
+        if response.status_code < 300 and result.get("ok") is True:
+            return True
+        log.warning("Mail relay rejected template=%s status=%s error=%s", template, response.status_code,
+                    str(result.get("error") or response.text)[:300])
+        if response.status_code < 500 and result.get("retry") is not True:
+            return False
+    return False
+
+
 async def send_html(recipient, subject, template, context):
     if not recipient or not recipient.strip():
         log.info("Skip %s: user has no email", template)
@@ -61,7 +114,20 @@ async def send_html(recipient, subject, template, context):
     from app.core.config import Settings
 
     smtp_settings = Settings(_env_ignore_empty=True)
+    if smtp_settings.MAIL_RELAY_URL:
+        if not smtp_settings.MAIL_RELAY_SECRET:
+            log.warning("Email not sent: MAIL_RELAY_URL set but MAIL_RELAY_SECRET missing (%s)", template)
+            return False
+        html = render_template(template, **context)
+        return await send_via_relay(smtp_settings.MAIL_RELAY_URL, smtp_settings.MAIL_RELAY_SECRET,
+                                    recipient.strip(), subject, html, template)
     sender = smtp_settings.SMTP_FROM or os.getenv("MAIL_FROM")
+    if smtp_settings.BREVO_API_KEY:
+        if not sender:
+            log.warning("Email not sent: BREVO_API_KEY set but SMTP_FROM (sender) missing (%s)", template)
+            return False
+        html = render_template(template, **context)
+        return await send_via_brevo(smtp_settings.BREVO_API_KEY, sender, recipient.strip(), subject, html, template)
     host = smtp_settings.SMTP_HOST or os.getenv("MAIL_SERVER")
     if not host or not sender:
         log.warning("Email not sent: SMTP_HOST/SMTP_FROM not configured (%s)", template)

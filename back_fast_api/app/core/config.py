@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     SMTP_FROM: str = ""
     SMTP_SSL: bool = False
     SMTP_STARTTLS: bool = True
+    # Có key thì gửi qua API HTTPS của Brevo thay cho SMTP (Render Free chặn cổng SMTP).
+    BREVO_API_KEY: str = ""
+    # Ưu tiên cao nhất: gửi qua Google Apps Script (scripts/gmail_relay.gs) bằng Gmail của thư viện.
+    MAIL_RELAY_URL: str = ""
+    MAIL_RELAY_SECRET: str = ""
 
     # Chatbot (mặc định tắt). Khóa API chỉ đặt qua biến môi trường, không ghi vào mã.
     CHATBOT_ENABLED: bool = False
