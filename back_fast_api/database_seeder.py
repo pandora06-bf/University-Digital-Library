@@ -58,6 +58,25 @@ def _sample_user_code(index: int) -> str:
     return f"52400{index:03d}" if index % 2 else f"GV0{index:03d}"
 
 
+_MIDDLE_FEMALE = ("Thị", "Ngọc", "Thu", "Minh", "Thanh")
+_MIDDLE_MALE = ("Văn", "Minh", "Đức", "Quang", "Hữu")
+
+
+def _sample_full_name(role: str) -> str:
+    """Tên mẫu kiểu Việt 'Họ Đệm Tên'. Sinh viên không có danh xưng; giảng viên có 'Thầy'/'Cô'.
+
+    Không dùng fake.name(): Faker vi_VN đặt tên trước họ và tự thêm danh xưng ngẫu nhiên
+    (Quý cô, Bác, Anh…), không khớp vai trò.
+    """
+    female = fake.boolean()
+    middle = fake.random_element(_MIDDLE_FEMALE if female else _MIDDLE_MALE)
+    first = fake.first_name_female() if female else fake.first_name_male()
+    name = f"{fake.last_name()} {middle} {first}"
+    if role == "LECTURER":
+        return ("Cô " if female else "Thầy ") + name
+    return name
+
+
 def _sample_username(index: int) -> str:
     """Tên đăng nhập mẫu: 52400011, gv0004…"""
     return _sample_user_code(index).lower()
@@ -270,7 +289,7 @@ def seed_database():
                 username=_sample_username(index),
                 role=role,
                 user_code=_sample_user_code(index),
-                name=fake.name(),
+                name=_sample_full_name(role),
                 email=f"{_sample_username(index)}@library.local",
                 password=SAMPLE_PASSWORD,
                 managed=True,

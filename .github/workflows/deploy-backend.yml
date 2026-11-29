@@ -1,0 +1,33 @@
+name: Deploy Backend (Render)
+
+# Tự deploy API lên Render sau khi CI trên main chạy xanh.
+# Render chỉ tự deploy khi tài khoản Render có quyền GitHub App với repo; repo thuộc pandora06-bf nên
+# dùng Deploy Hook (Render > libmanager-api > Settings > Deploy Hook) lưu ở secret RENDER_DEPLOY_HOOK_URL.
+# Chưa có secret thì workflow chỉ ghi chú và bỏ qua, không báo lỗi.
+on:
+  workflow_run:
+    workflows: [ "CI Pipeline" ]
+    types: [ completed ]
+    branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render deploy hook
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::notice::RENDER_DEPLOY_HOOK_URL chưa được đặt; bỏ qua deploy Render."
+            exit 0
+          fi
+          curl -fsS -X POST "$HOOK" -o /dev/null -w "Render deploy hook HTTP %{http_code}\n"

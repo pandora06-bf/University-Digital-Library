@@ -96,6 +96,18 @@ def test_seeder_creates_reconciled_100_book_catalog(monkeypatch, tmp_path):
             assert db.query(Account).filter(Account.username.ilike("%demo%")).count() == 0
             assert {"52400011", "gv0004"} <= {row[0] for row in db.query(Account.username)}
             assert db.query(User).filter_by(user_code="52400011", email="52400011@library.local").count() == 1
+            # Tên kiểu Việt 'Họ Đệm Tên': sinh viên không danh xưng, giảng viên có Thầy/Cô.
+            from faker.providers.person.vi_VN import Provider as ViPerson
+            surnames = set(ViPerson.last_names)
+            old_titles = ("Quý", "Bà", "Bác", "Anh", "Chị", "Ông")
+            for kind, name in db.query(User.user_type, User.full_name).filter(User.user_type != "ADMIN"):
+                words = name.split()
+                if kind == "LECTURER":
+                    assert words[0] in ("Thầy", "Cô"), name
+                    words = words[1:]
+                else:
+                    assert words[0] not in ("Thầy", "Cô", *old_titles), name
+                assert len(words) == 3 and words[0] in surnames, name
             assert db.query(BookCopy).filter(BookCopy.copy_barcode.ilike("%demo%")).count() == 0
             assert db.query(BookCopy).filter_by(copy_barcode="BC-001-01").count() == 1
             for table, column in ((Loan, Loan.checkout_condition), (RoomBooking, RoomBooking.notes),
