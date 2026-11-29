@@ -15,7 +15,8 @@ def render_previews():
         autoescape=select_autoescape(["html", "xml"]),
         undefined=StrictUndefined,
     )
-    for name in ("receipt", "due_reminder", "hold_notice", "top_up"):
+    for name in ("receipt", "due_reminder", "hold_notice", "top_up", "overdue_notice", "incident", "fine_paid",
+                 "room_booking", "topup_confirmed", "temporary_password", "support_reply"):
         rendered = environment.get_template(f"{name}.html").render(**context)
         (output / f"{name}.html").write_text(rendered, encoding="utf-8")
         print(f"Rendered {name}: {len(rendered.encode('utf-8'))} bytes")

@@ -191,14 +191,44 @@ def send_hold(recipient, user_name, book_title, hold_id, expires_at):
     return send_sync(recipient, "Thư viện - Sách đã được giữ cho bạn trong 24 giờ", "hold_notice.html", context)
 
 
+INCIDENT_LABELS = {"BOOK_LOST": "Mất tài liệu", "BOOK_DAMAGED": "Tài liệu bị hư hỏng"}
+
+
+def money(amount):
+    """'75000.00', Decimal hoặc int -> '75.000 VNĐ' (người gọi truyền nhiều kiểu khác nhau)."""
+    from decimal import Decimal, InvalidOperation
+    try:
+        return vnd(Decimal(str(amount)))
+    except (InvalidOperation, ValueError, TypeError):
+        return str(amount)
+
+
+def vn_date(value):
+    """date/'2026-11-29' -> '29/11/2026'."""
+    from datetime import date
+    try:
+        value = value if isinstance(value, date) else date.fromisoformat(str(value))
+        return value.strftime("%d/%m/%Y")
+    except ValueError:
+        return str(value)
+
+
+def vn_slot(slot):
+    """'14:00:00-16:00:00' -> '14:00 – 16:00'."""
+    parts = [p.strip()[:5] for p in str(slot).split("-")]
+    return " – ".join(parts) if len(parts) == 2 else str(slot)
+
+
 def send_room_booking(recipient, user_name, booking_id, room_name, date, slot):
     context = context_base(user_name)
-    context.update(booking_id=booking_id, room_name=room_name, booking_date=str(date), slot=str(slot))
+    context.update(booking_id=booking_id, room_name=room_name, booking_date=vn_date(date), slot=vn_slot(slot),
+                   rooms_url=site_url("rooms"))
     return send_sync(recipient, 'Thư viện - Xác nhận đặt phòng', 'room_booking.html', context)
 
 def send_incident_notice(recipient, user_name, incident_id, incident_type, amount):
     context = context_base(user_name)
-    context.update(incident_id=incident_id, incident_type=incident_type, amount=amount)
+    context.update(incident_id=incident_id, incident_code=f"BB-{incident_id}",
+                   incident_label=INCIDENT_LABELS.get(incident_type, incident_type), amount=money(amount))
     return send_sync(recipient, 'Thư viện - Biên bản mất/hỏng sách', 'incident.html', context)
 
 def send_topup_confirmed(
@@ -236,7 +266,7 @@ def send_topup_confirmed(
 
 def send_fine_paid(recipient, user_name, amount, balance):
     context = context_base(user_name)
-    context.update(amount=amount, balance=balance)
+    context.update(amount=money(amount), balance=money(balance))
     return send_sync(recipient, 'Thư viện - Xác nhận trả phạt', 'fine_paid.html', context)
 
 def send_support_reply(recipient, user_name, ticket_id, summary, reply):
@@ -246,5 +276,5 @@ def send_support_reply(recipient, user_name, ticket_id, summary, reply):
 
 def send_temporary_password(recipient, user_name, username, temp_password):
     context = context_base(user_name)
-    context.update(username=username, temp_password=temp_password)
+    context.update(username=username, temp_password=temp_password, login_url=site_url("login"))
     return send_sync(recipient, 'Thư viện - Thông tin tài khoản tạm thời', 'temporary_password.html', context)
