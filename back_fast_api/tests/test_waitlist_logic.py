@@ -194,6 +194,26 @@ def test_promote_waitlist_none_when_queue_empty(db_session):
     assert svc.promote_waitlist(db_session, book.id) is None
 
 
+def test_promote_until_full_fills_multiple_free_slots(db_session):
+    user1 = _make_reader(db_session, user_code="WL0020")
+    user2 = _make_reader(db_session, user_code="WL0021")
+    user3 = _make_reader(db_session, user_code="WL0022")
+    book = _make_book(db_session, available_stock=0)
+    svc.enqueue(db_session, book.id, user1)
+    svc.enqueue(db_session, book.id, user2)
+    svc.enqueue(db_session, book.id, user3)
+    book.available_stock = 2
+    db_session.commit()
+
+    promoted = svc.promote_until_full(db_session, book.id)
+    assert [p.user_code for p in promoted] == [user1.user_code, user2.user_code]
+    assert all(p.status == "HELD" for p in promoted)
+    still_waiting = db_session.query(Waitlist).filter_by(
+        user_code=user3.user_code, status="WAITING"
+    ).one()
+    assert still_waiting.queue_position == 3
+
+
 # ---------------------------------------------------------------- expire_holds (JOB-04)
 
 def test_expire_holds_removes_expired_and_promotes_next(db_session):

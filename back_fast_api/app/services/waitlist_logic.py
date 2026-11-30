@@ -89,10 +89,11 @@ def remove(db: Session, item: Waitlist):
 
 
 def promote_waitlist(db: Session, book_id: int, now=None):
-    """Call after a returned copy has become AVAILABLE, within caller transaction.
+    """Promote one WAITING entry to HELD when free stock remains.
 
-    Return the newly HELD record for post-commit notification. A held copy is
-    reserved logically by subtracting existing HELD count from available_stock.
+    Call after available_stock increases (check-in, add/restore copy) within the
+    caller transaction. Returns the newly HELD row for post-commit notification.
+    A held copy is reserved logically by subtracting HELD count from available_stock.
     """
     now = now or utc_now()
     book = lock_book(db, book_id)
@@ -118,6 +119,21 @@ def promote_waitlist(db: Session, book_id: int, now=None):
         db.flush()
         return item
     return None
+
+
+def promote_until_full(db: Session, book_id: int, now=None):
+    """Promote WAITING → HELD until stock is fully reserved or the queue is empty.
+
+    Returns newly HELD rows (still attached to the session; caller commits).
+    """
+    now = now or utc_now()
+    promoted = []
+    while True:
+        item = promote_waitlist(db, book_id, now)
+        if item is None:
+            break
+        promoted.append(item)
+    return promoted
 
 
 def expire_holds(db: Session, now=None):
@@ -146,10 +162,7 @@ def expire_holds(db: Session, now=None):
                     expired += 1
             db.flush()
             compact_queue(db, book_id)
-            while True:
-                item = promote_waitlist(db, book_id, now)
-                if item is None:
-                    break
+            for item in promote_until_full(db, book_id, now):
                 promoted.append((item.id, item.user_code, item.book_id, item.hold_expires_at))
             db.commit()
         except Exception:
