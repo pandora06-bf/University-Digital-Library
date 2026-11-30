@@ -6,7 +6,7 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.loan import Waitlist
 from app.models.user import User
-from app.services.waitlist_logic import enqueue, lock_book, remove, promote_waitlist, HELD, ACTIVE
+from app.services.waitlist_logic import enqueue, lock_book, remove, HELD, ACTIVE
 
 router = APIRouter(prefix="/api/waitlists", tags=["Waitlists"])
 
@@ -65,9 +65,11 @@ def cancel_waitlist(waitlist_id: int, user: User = Depends(get_current_user),
             raise HTTPException(404, "Mục đặt trước không còn hiệu lực")
         was_held = item.status == HELD
         remove(db, item)
-        if was_held:
-            promote_waitlist(db, book_id)
         db.commit()
+        # Hủy HELD → slot trống: promote người kế + gửi email (transaction riêng).
+        if was_held:
+            from app.services.loan_service import promote_waitlist_stub
+            promote_waitlist_stub(db, book_id)
         return {"message": "Đã hủy đặt trước"}
     except Exception:
         db.rollback()
