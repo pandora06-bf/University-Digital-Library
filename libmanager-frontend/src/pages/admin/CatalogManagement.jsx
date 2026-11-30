@@ -34,8 +34,10 @@ const getCatalogColumns = (onEdit, onDelete, navigate, categories = []) => [
   {
     key: 'cover',
     header: 'Bìa',
-    width: '5%',
+    // 5% + break-words làm header "BÌA" rớt chữ (BÌ / A); cố định bề ngang đủ thumbnail.
+    width: '4.5rem',
     align: 'center',
+    headerClassName: 'whitespace-nowrap',
     render: (value, row) => {
       const coverSrc = resolveMediaUrl(value || row.cover || row.cover_image_path);
       if (!coverSrc) {
