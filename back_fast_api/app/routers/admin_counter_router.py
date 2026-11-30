@@ -208,6 +208,6 @@ def api_collect_fines(
     payer = db.get(User, payload.user_code)
     if payer and payer.email:
         tasks.add_task(send_fine_paid, payer.email, payer.full_name,
-                       str(payment.amount_paid), int(payer.service_balance or 0))
+                       str(payment.amount_paid), int(payer.service_balance or 0), "CASH")
 
     return response

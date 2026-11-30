@@ -56,6 +56,33 @@ def test_local_date_uses_vietnam_timezone():
     assert email.local_date(datetime(2026, 10, 28, 0, 0)) == "28/10/2026, 07:00"
 
 
+def test_fine_paid_supports_wallet_and_counter_payment_methods(monkeypatch):
+    sent_messages = []
+    monkeypatch.setattr(
+        email,
+        "send_sync",
+        lambda recipient, subject, template, context: (
+            sent_messages.append((recipient, subject, template, context)) or True
+        ),
+    )
+
+    assert email.send_fine_paid(
+        "reader@example.test", "Reader", "35000", 65000, "WALLET"
+    ) is True
+    assert email.send_fine_paid(
+        "reader@example.test", "Reader", "35000", 65000, "CASH"
+    ) is True
+
+    wallet = sent_messages[0][3]
+    counter = sent_messages[1][3]
+    assert wallet["payment_method"] == "Thanh toán bằng tài khoản dịch vụ"
+    assert wallet["balance"] == "65.000 VNĐ"
+    assert counter["payment_method"] == "Thanh toán trực tiếp tại quầy"
+    assert counter["balance"] is None
+    assert sent_messages[0][2] == "fine_paid.html"
+    assert sent_messages[1][2] == "fine_paid.html"
+
+
 def test_topup_confirmation_uses_top_up_template_and_records_success(monkeypatch):
     from app.models.notification import EmailNotice
 
