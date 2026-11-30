@@ -57,6 +57,7 @@ class BookAttributeOut(BaseModel):
 
 class CatalogTreeResponse(BaseModel):
     subjects: List[SubjectTreeOut]
+    categories: List[CategoryResponse] = Field(default_factory=list, description="Toàn bộ thể loại có ít nhất 1 đầu sách đang hoạt động")
     available_book_types: List[str] = Field(default=["PRINTED", "EBOOK"])
     attributes: List[BookAttributeOut] = Field(default_factory=list, description="Thuộc tính sách (SRS UC02)")
 

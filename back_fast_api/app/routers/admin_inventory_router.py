@@ -63,11 +63,15 @@ def create_inventory_copy(
     db: Session = Depends(get_db),
     _: Account = Depends(require_roles("ADMIN")),
 ) -> BookCopy:
+    from app.services.loan_service import promote_waitlist_stub
+
     book = _get_physical_book_for_update(db, book_id)
     copy = BookCopy(book_id=book_id, **payload.model_dump())
     db.add(copy)
+    stock_increased = False
     if _is_available(copy):
         book.available_stock += 1
+        stock_increased = True
 
     try:
         db.commit()
@@ -78,6 +82,10 @@ def create_inventory_copy(
             status_code=status.HTTP_409_CONFLICT,
             detail="Mã barcode đã tồn tại hoặc dữ liệu kho không hợp lệ",
         ) from exc
+
+    # UC07: bản mới sẵn sàng → giữ cho đầu hàng đợi (WAITING → HELD).
+    if stock_increased:
+        promote_waitlist_stub(db, book_id)
     return copy
 
 
@@ -125,6 +133,8 @@ def update_inventory_copy(
     db: Session = Depends(get_db),
     _: Account = Depends(require_roles("ADMIN")),
 ) -> BookCopy:
+    from app.services.loan_service import promote_waitlist_stub
+
     copy = _get_copy_or_404(db, copy_id)
     book = _get_physical_book_for_update(db, copy.book_id)
     old_available = _is_available(copy)
@@ -132,14 +142,20 @@ def update_inventory_copy(
     for field, value in changes.items():
         setattr(copy, field, value)
     new_available = _is_available(copy)
+    stock_increased = False
     if old_available and not new_available:
         # Tránh âm available_stock (chk_book_available_stock_positive) khi dữ liệu lệch.
         book.available_stock = max(0, int(book.available_stock or 0) - 1)
     elif not old_available and new_available:
         book.available_stock = int(book.available_stock or 0) + 1
+        stock_increased = True
 
     db.commit()
     db.refresh(copy)
+
+    # UC07: khôi phục bản AVAILABLE → giữ cho đầu hàng đợi.
+    if stock_increased:
+        promote_waitlist_stub(db, book.id)
     return copy
 
 

@@ -15,6 +15,8 @@ from app.models.fine import Fine, FinePayment
 from app.models.loan import Incident, Loan, Waitlist
 from app.models.user import User
 from app.services.loan_states import ACTIVE_LOAN_STATUSES, borrow_limit_error
+from app.services.waitlist_logic import ACTIVE as ACTIVE_QUEUE_STATUSES
+from app.services.waitlist_logic import active_holds, compact_queue, promote_until_full, remove
 
 # Trạng thái Loan được tính vào hạn mức mượn đồng thời (Active_Loans): xem loan_states.py
 # (một nguồn chung cho loan_service, waitlist_logic, ebook_service, user_service, routers/loans).
@@ -108,27 +110,33 @@ def send_checkout_receipt_email(
             db.close()
 
 
-def promote_waitlist_stub(db: Session, book_id: int):
-    """Promote only after check-in; persist before any email is dispatched."""
-    from app.services.waitlist_logic import promote_waitlist
+def _notify_new_holds(db: Session, book_id: int, snapshot):
+    """Gửi email giữ chỗ sau khi transaction đã commit (SMTP lỗi không rollback HELD)."""
     from app.services.email_notifier import send_hold
-    from app.models.loan import Waitlist
+
+    for hold_id, code, expiry in snapshot:
+        user = db.get(User, code)
+        book = db.get(Book, book_id)
+        if user and user.email and book:
+            send_hold(user.email, user.full_name, book.title, hold_id, expiry)
+
+
+def promote_waitlist_stub(db: Session, book_id: int):
+    """After available_stock increases: promote queue, commit, then email holds.
+
+    Used after check-in and when admin adds/restores an AVAILABLE copy.
+    Promotes as many WAITING entries as free stock allows (not only one).
+    """
     try:
-        item = promote_waitlist(db, book_id)
-        if item is None:
-            db.commit()
-            return None
-        hold_id, code, expiry = item.id, item.user_code, item.hold_expires_at
+        items = promote_until_full(db, book_id)
+        snapshot = [(item.id, item.user_code, item.hold_expires_at) for item in items]
         db.commit()
     except Exception:
         db.rollback()
         raise
-    user = db.get(User, code)
-    book = db.get(Book, book_id)
-    if user and user.email and book:
-        # Outside the database transaction: SMTP failures may not undo check-in.
-        send_hold(user.email, user.full_name, book.title, hold_id, expiry)
-    return hold_id
+
+    _notify_new_holds(db, book_id, snapshot)
+    return snapshot[0][0] if snapshot else None
 
 
 # ----------------------------------------------------------------------
@@ -252,6 +260,25 @@ def request_physical_loan_service(db: Session, user_code: str, book_id: int) -> 
 
     # Loan timestamps are stored as naive UTC, consistent with scheduler and API consumers.
     now = _utcnow_naive()
+
+    # Bản đang giữ cho người đặt trước khác thì không ai được đặt chồng lên (như check-out)
+    holds = active_holds(db, book_id, now)
+    if all(item.user_code != reader.user_code for item in holds) and book.available_stock <= len(holds):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Sách đang được giữ cho người đặt trước khác, vui lòng Hẹn đặt trước",
+        )
+    # Đã có phiếu chờ nhận thì rời hàng đợi, nếu không lượt giữ của mình chiếm thêm một bản
+    own_entry = db.scalar(
+        select(Waitlist).where(
+            Waitlist.user_code == reader.user_code,
+            Waitlist.book_id == book_id,
+            Waitlist.status.in_(ACTIVE_QUEUE_STATUSES),
+        )
+    )
+    if own_entry is not None:
+        remove(db, own_entry)
+
     loan = Loan(
         user_code=reader.user_code,
         book_id=book_id,
@@ -558,18 +585,21 @@ def checkout_at_counter_service(
     borrow_days = user.max_borrow_days if (user.max_borrow_days and user.max_borrow_days > 0) else 14
     due_date = now + timedelta(days=borrow_days)  # GĐ-04 / BR-17 (Mặc định 14 ngày)
 
-    # Kiểm tra danh sách giữ chỗ còn hiệu lực (Waitlist HELD)
-    active_holds = list(db.scalars(
-        select(Waitlist).where(
-            Waitlist.book_id == copy.book_id,
-            Waitlist.status == "HELD",
-            Waitlist.hold_expires_at > now,
-        ).order_by(Waitlist.queue_position, Waitlist.id)
-    ).all())
-    own_hold = next((item for item in active_holds if item.user_code == user.user_code), None)
+    # Chữa lệch: còn WAITING trong khi stock dư → HELD trước khi xét chặn xuất.
+    newly_held = promote_until_full(db, copy.book_id, now)
+    held_notify = [(item.id, item.user_code, item.hold_expires_at) for item in newly_held]
 
-    # Nếu người nhận không phải chính chủ giữ chỗ mà số sách khả dụng <= số lượng đang HELD -> Chặn lại
-    if own_hold is None and book.available_stock <= len(active_holds):
+    # Kiểm tra danh sách giữ chỗ còn hiệu lực (Waitlist HELD)
+    holds = active_holds(db, copy.book_id, now)
+    own_hold = next((item for item in holds if item.user_code == user.user_code), None)
+
+    # Nếu người nhận không phải chính chủ giữ chỗ mà số sách khả dụng <= số lượng đang HELD -> Chặn lại.
+    # Phiếu PENDING_PICKUP đã trừ tồn kho lúc đặt nên đã có sẵn một bản dành riêng.
+    reserved = loan is not None and loan.loan_status == "PENDING_PICKUP"
+    if not reserved and own_hold is None and book.available_stock <= len(holds):
+        # Commit HELD vừa promote trước khi 409 — tránh rollback mất giữ chỗ.
+        db.commit()
+        _notify_new_holds(db, copy.book_id, held_notify)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Sách đang được giữ cho người đặt trước khác",
@@ -675,14 +705,21 @@ def checkout_at_counter_service(
     copy.damage_notes = condition_notes
 
     # Giải phóng lượt giữ chỗ trong Waitlist nếu có
+    consumed_hold_id = own_hold.id if own_hold is not None else None
     if own_hold is not None:
         db.delete(own_hold)
         db.flush()
-        from app.services.waitlist_logic import compact_queue
         compact_queue(db, copy.book_id)
 
     db.commit()
     db.refresh(loan)
+
+    # Email cho người vừa được promote (trừ người đã xuất mượn trong phiếu này).
+    remaining_holds = [
+        row for row in held_notify if row[0] != consumed_hold_id
+    ]
+    if remaining_holds:
+        _notify_new_holds(db, copy.book_id, remaining_holds)
 
     # 6. Gửi email biên lai mượn sách ở chế độ nền (UC12 / AC2)
     background_tasks.add_task(

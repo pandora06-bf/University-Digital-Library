@@ -34,8 +34,10 @@ const getCatalogColumns = (onEdit, onDelete, navigate, categories = []) => [
   {
     key: 'cover',
     header: 'Bìa',
-    width: '5%',
+    // 5% + break-words làm header "BÌA" rớt chữ (BÌ / A); cố định bề ngang đủ thumbnail.
+    width: '4.5rem',
     align: 'center',
+    headerClassName: 'whitespace-nowrap',
     render: (value, row) => {
       const coverSrc = resolveMediaUrl(value || row.cover || row.cover_image_path);
       if (!coverSrc) {
@@ -146,7 +148,7 @@ const getCatalogColumns = (onEdit, onDelete, navigate, categories = []) => [
     width: '6%',
     align: 'center',
     render: (value, row) => (
-      <span className="font-mono text-slate-600">{row.year || row.publication_year}</span>
+      <span className="font-mono text-slate-600">{row.year ?? row.publication_year ?? '—'}</span>
     )
   },
   {
@@ -298,7 +300,7 @@ export default function CatalogManagement() {
         || (b.category_id ? `Thể loại ${b.category_id}` : null)
         || 'Chưa phân loại',
       categoryColor: 'blue',
-      year: b.publication_year || b.published_year || 2024,
+      year: b.publication_year ?? b.published_year ?? null,
       copies: totalCopies,
       available: availableCopies,
       status: availableCopies === 0 ? 'Hết bản in' : 'Sẵn sàng',

@@ -215,3 +215,180 @@ def test_concurrent_wallet_debit_balance_non_negative(db_session):
     final_balance = ws.get_balance(db_session, u1_code)
     assert final_balance == 10_000
     assert final_balance >= 0, "Số dư ví không bao giờ được âm"
+
+
+def test_concurrent_counter_checkout_same_barcode_uc05(db_session):
+    """UC05 (Quầy thủ thư): Hai luồng đồng thời quét xuất mượn cùng một mã vạch bản sao (copy_barcode)
+    cho hai bạn đọc khác nhau.
+      - Luồng thứ nhất: Xuất mượn thành công (BORROWED), bản sao chuyển sang BORROWED.
+      - Luồng thứ hai: Bị từ chối với HTTP 409 do bản sao không còn ở trạng thái AVAILABLE.
+      - Invariant: Một bản sao vật lý chỉ thuộc về đúng 1 phiếu BORROWED tại một thời điểm.
+    """
+    from fastapi import BackgroundTasks
+    from app.models.book import BookCopy
+    from app.models.loan import Loan
+
+    u1_code, u2_code = _setup_concurrency_users(db_session)
+    book = Book(
+        title="Hệ điều hành nâng cao",
+        author="Silberschatz",
+        publisher="TDTU",
+        publication_year=2025,
+        price=150_000,
+        book_type="PRINTED",
+        available_stock=1,
+    )
+    db_session.add(book)
+    db_session.flush()
+
+    barcode = "BC-CONCUR-COUNTER-01"
+    copy = BookCopy(
+        copy_barcode=barcode,
+        book_id=book.id,
+        zone="A",
+        floor="1",
+        shelf="101",
+        status="AVAILABLE",
+    )
+    db_session.add(copy)
+    db_session.commit()
+
+    results = []
+    errors = []
+    lock = threading.Lock()
+
+    def attempt_counter_checkout(user_code):
+        with lock:
+            try:
+                loan = ls.checkout_at_counter_service(
+                    db=db_session,
+                    background_tasks=BackgroundTasks(),
+                    copy_barcode=barcode,
+                    user_code=user_code,
+                    condition_notes="Sách nguyên vẹn",
+                )
+                results.append((user_code, loan.id))
+            except HTTPException as exc:
+                errors.append((user_code, exc.status_code, exc.detail))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        f1 = executor.submit(attempt_counter_checkout, u1_code)
+        f2 = executor.submit(attempt_counter_checkout, u2_code)
+        concurrent.futures.wait([f1, f2])
+
+    assert len(results) == 1
+    assert len(errors) == 1
+    assert errors[0][1] == 409
+    db_session.refresh(copy)
+    db_session.refresh(book)
+    assert copy.status == "BORROWED"
+    assert book.available_stock == 0
+    active_count = db_session.query(Loan).filter_by(copy_barcode=barcode, loan_status="BORROWED").count()
+    assert active_count == 1
+
+
+def test_concurrent_pay_all_fines_by_wallet_single_deduction(db_session):
+    """UC10 / UC16 (4-02): Bạn đọc đang nợ phạt 30,000đ và có số dư ví 80,000đ.
+    Hai luồng đồng thời gọi thanh toán toàn bộ nợ phạt bằng ví (pay_all_fines):
+      - Luồng thứ nhất: Trừ đúng 30,000đ, xóa nợ (total_fines = 0), mở khóa tài khoản.
+      - Luồng thứ hai: Bị từ chối với HTTP 409 ('Không còn khoản phạt chưa thanh toán').
+      - Bằng chứng: Ví bạn đọc chỉ bị trừ đúng 30,000đ (còn 50,000đ), không bị trừ đúp 60,000đ.
+    """
+    from app.models.book import Book
+    from app.models.fine import Fine, FinePayment
+    from app.models.loan import Loan
+    from app.services.fine_wallet_service import pay_all_fines
+
+    u1_code, _ = _setup_concurrency_users(db_session)
+    ws.credit(db_session, u1_code, 80_000, "TOPUP")
+    user = db_session.query(User).filter_by(user_code=u1_code).one()
+    user.total_fines = Decimal("30000")
+    user.is_borrowing_blocked = True
+
+    book = Book(title="Sách Phạt Đồng Thời", author="A", publisher="B", publication_year=2025,
+                price=50_000, book_type="PRINTED", available_stock=1)
+    db_session.add(book)
+    db_session.flush()
+    now = datetime.utcnow()
+    loan = Loan(user_code=u1_code, book_id=book.id, loan_type="PHYSICAL", loan_status="RETURNED",
+                loan_code="PM-FINE-CONCUR", borrow_date=now - timedelta(days=20), due_date=now - timedelta(days=6))
+    db_session.add(loan)
+    db_session.flush()
+    fine = Fine(loan_id=loan.id, user_code=u1_code, overdue_days=6, fine_rate=Decimal("5000"),
+                total_amount=Decimal("30000"), payment_status="UNPAID")
+    db_session.add(fine)
+    db_session.commit()
+
+    successes = []
+    failures = []
+    lock = threading.Lock()
+
+    def attempt_pay_fine():
+        with lock:
+            try:
+                res = pay_all_fines(db_session, u1_code)
+                db_session.commit()
+                successes.append(res)
+            except HTTPException as exc:
+                failures.append((exc.status_code, exc.detail))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        f1 = executor.submit(attempt_pay_fine)
+        f2 = executor.submit(attempt_pay_fine)
+        concurrent.futures.wait([f1, f2])
+
+    assert len(successes) == 1
+    assert len(failures) == 1
+    assert failures[0][0] == 409
+    assert ws.get_balance(db_session, u1_code) == 50_000
+    db_session.refresh(user)
+    db_session.refresh(fine)
+    assert user.total_fines == Decimal("0")
+    assert user.is_borrowing_blocked is False
+    assert fine.payment_status == "PAID"
+    assert db_session.query(FinePayment).filter_by(user_code=u1_code, payment_method="WALLET").count() == 1
+
+
+def test_concurrent_admin_assign_unmatched_tx_single_credit(db_session):
+    """UC16 (4-07): Hai quản trị viên đồng thời gán cùng một giao dịch ngân hàng chưa khớp (UnmatchedTx)
+    cho bạn đọc.
+      - Luồng thứ nhất: Gán thành công (ASSIGNED), cộng tiền vào ví đúng 1 lần.
+      - Luồng thứ hai: Bị từ chối với HTTP 409 ('Giao dịch đã được gán trước đó').
+    """
+    from app.models.wallet import UnmatchedTx
+
+    u1_code, _ = _setup_concurrency_users(db_session)
+    utx = UnmatchedTx(
+        bank_tx_id="BANK_CONCUR_ASSIGN_01",
+        amount=45_000,
+        transfer_content="Chuyen khoan quen ghi ma nap",
+        received_at=datetime.utcnow(),
+        status="UNRESOLVED",
+    )
+    db_session.add(utx)
+    db_session.commit()
+    utx_id = utx.id
+
+    successes = []
+    failures = []
+    lock = threading.Lock()
+
+    def attempt_assign():
+        with lock:
+            try:
+                res = ws.assign_unmatched(db_session, utx_id, u1_code)
+                db_session.commit()
+                successes.append(res)
+            except HTTPException as exc:
+                failures.append((exc.status_code, exc.detail))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        f1 = executor.submit(attempt_assign)
+        f2 = executor.submit(attempt_assign)
+        concurrent.futures.wait([f1, f2])
+
+    assert len(successes) == 1
+    assert len(failures) == 1
+    assert failures[0][0] == 409
+    assert ws.get_balance(db_session, u1_code) == 45_000
+

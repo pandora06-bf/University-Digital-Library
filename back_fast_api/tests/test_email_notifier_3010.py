@@ -167,6 +167,131 @@ def test_site_url_rejects_insecure_public_domain(monkeypatch):
         email.site_url("my-books")
 
 
+class _FakeResponse:
+    def __init__(self, status_code, text=""):
+        self.status_code, self.text = status_code, text
+
+
+def _fake_httpx(monkeypatch, responses, calls):
+    import httpx
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            calls.append({"url": url, "json": json, "headers": headers})
+            item = responses.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+
+
+def _brevo_env(monkeypatch):
+    monkeypatch.setenv("BREVO_API_KEY", "test-key")
+    monkeypatch.setenv("SMTP_FROM", "library@example.edu.vn")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+
+
+def test_brevo_api_used_instead_of_smtp_when_key_set(monkeypatch):
+    """Render Free chặn cổng SMTP: có BREVO_API_KEY thì gửi qua HTTPS, không đụng tới SMTP."""
+    _brevo_env(monkeypatch)
+    calls = []
+    _fake_httpx(monkeypatch, [_FakeResponse(201)], calls)
+    with patch("fastapi_mail.FastMail") as fast_mail, \
+            patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "Nhắc hạn", "due_reminder.html", {})) is True
+        fast_mail.assert_not_called()
+    assert calls[0]["url"] == email.BREVO_URL
+    assert calls[0]["headers"]["api-key"] == "test-key"
+    body = calls[0]["json"]
+    assert body["sender"]["email"] == "library@example.edu.vn"
+    assert body["to"] == [{"email": "reader@example.edu.vn"}]
+    assert (body["subject"], body["htmlContent"]) == ("Nhắc hạn", "<p>Hi</p>")
+
+
+def test_brevo_retries_network_error_but_not_client_error(monkeypatch):
+    import httpx
+
+    _brevo_env(monkeypatch)
+    calls = []
+    _fake_httpx(monkeypatch, [httpx.ConnectError("down"), _FakeResponse(201)], calls)
+    with patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "S", "due_reminder.html", {})) is True
+    assert len(calls) == 2
+
+    calls.clear()
+    _fake_httpx(monkeypatch, [_FakeResponse(401, "unauthorized")], calls)
+    with patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "S", "due_reminder.html", {})) is False
+    assert len(calls) == 1  # sai key: không thử lại vô ích
+
+
+class _JsonResponse(_FakeResponse):
+    def __init__(self, status_code, data):
+        super().__init__(status_code, str(data))
+        self._data = data
+
+    def json(self):
+        return self._data
+
+
+def _relay_env(monkeypatch):
+    monkeypatch.setenv("MAIL_RELAY_URL", "https://script.google.com/macros/s/test/exec")
+    monkeypatch.setenv("MAIL_RELAY_SECRET", "relay-secret-1234567890")
+    monkeypatch.setenv("BREVO_API_KEY", "test-key")  # relay được ưu tiên hơn Brevo và SMTP
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_FROM", "library@example.edu.vn")
+
+
+def test_gmail_relay_preferred_and_sends_secret(monkeypatch):
+    _relay_env(monkeypatch)
+    calls = []
+    _fake_httpx(monkeypatch, [_JsonResponse(200, {"ok": True, "remaining": 99})], calls)
+    with patch("fastapi_mail.FastMail") as fast_mail, \
+            patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "Biên lai", "receipt.html", {})) is True
+        fast_mail.assert_not_called()
+    assert len(calls) == 1 and calls[0]["url"] == "https://script.google.com/macros/s/test/exec"
+    body = calls[0]["json"]
+    assert (body["secret"], body["to"], body["subject"], body["html"]) == (
+        "relay-secret-1234567890", "reader@example.edu.vn", "Biên lai", "<p>Hi</p>")
+
+
+def test_gmail_relay_unauthorized_not_retried_but_script_error_is(monkeypatch):
+    _relay_env(monkeypatch)
+    calls = []
+    _fake_httpx(monkeypatch, [_JsonResponse(200, {"ok": False, "error": "unauthorized"})], calls)
+    with patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "S", "receipt.html", {})) is False
+    assert len(calls) == 1
+
+    calls.clear()
+    _fake_httpx(monkeypatch, [_JsonResponse(200, {"ok": False, "retry": True, "error": "busy"}),
+                              _JsonResponse(200, {"ok": True})], calls)
+    with patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "S", "receipt.html", {})) is True
+    assert len(calls) == 2
+
+
+def test_gmail_relay_requires_secret(monkeypatch):
+    _relay_env(monkeypatch)
+    monkeypatch.setenv("MAIL_RELAY_SECRET", "")
+    calls = []
+    _fake_httpx(monkeypatch, [], calls)
+    with patch("app.services.email_notifier.render_template", return_value="<p>Hi</p>"):
+        assert asyncio.run(email.send_html("reader@example.edu.vn", "S", "receipt.html", {})) is False
+    assert calls == []
+
+
 def test_reserved_domain_is_skipped_without_smtp(monkeypatch):
     """@library.local (tài khoản mẫu) không gửi được: bỏ qua êm, không gọi SMTP, không ném lỗi."""
     monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
@@ -175,3 +300,46 @@ def test_reserved_domain_is_skipped_without_smtp(monkeypatch):
         assert asyncio.run(email.send_html("sv52400011@library.local", "S", "due_reminder.html", {})) is False
         fast_mail.assert_not_called()
     assert email.is_deliverable("reader@example.edu.vn") is True
+
+
+def _capture_send(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(email, "send_sync", lambda recipient, subject, template, context: sent.update(
+        html=email.render_template(template, **context), subject=subject) or True)
+    return sent
+
+
+def test_all_transactional_templates_use_full_layout(monkeypatch):
+    """Mọi email đều cùng khung lịch sự như biên lai mượn: thẻ trắng, tiêu đề, bảng thông tin, nút, chân trang."""
+    monkeypatch.setenv("LIBRARY_URL", "https://library.example.edu.vn")
+    monkeypatch.setenv("SUPPORT_EMAIL", "library@example.edu.vn")
+    sent = _capture_send(monkeypatch)
+    from datetime import date
+    from decimal import Decimal
+
+    cases = [
+        (lambda: email.send_incident_notice("r@example.edu.vn", "Nguyễn Văn A", 2, "BOOK_DAMAGED", "75000.00"),
+         ["BIÊN BẢN SỰ CỐ", "BB-2", "Tài liệu bị hư hỏng", "75.000 VNĐ"], ["BOOK_DAMAGED", "75000.00"]),
+        (lambda: email.send_incident_notice("r@example.edu.vn", "A", 3, "BOOK_LOST", Decimal("150000")),
+         ["Mất tài liệu", "150.000 VNĐ"], ["BOOK_LOST"]),
+        (lambda: email.send_fine_paid("r@example.edu.vn", "A", "50000.00", 70000),
+         ["XÁC NHẬN THANH TOÁN", "50.000 VNĐ", "70.000 VNĐ"], ["50000.00"]),
+        (lambda: email.send_room_booking("r@example.edu.vn", "A", 12, "Phòng học nhóm 01", date(2026, 11, 30),
+                                         "14:00:00-16:00:00"),
+         ["XÁC NHẬN ĐẶT PHÒNG", "30/11/2026", "14:00 – 16:00", "Phòng học nhóm 01", "/rooms"], ["14:00:00"]),
+        (lambda: email.send_temporary_password("r@example.edu.vn", "A", "52400099", "Tmp#1234"),
+         ["THÔNG TIN TÀI KHOẢN", "52400099", "Tmp#1234", "/login"], []),
+        (lambda: email.send_support_reply("r@example.edu.vn", "A", 7, "Hỏi giờ mở cửa", "7:00 – 21:00"),
+         ["PHẢN HỒI HỖ TRỢ", "Hỏi giờ mở cửa", "7:00 – 21:00"], []),
+    ]
+    for send, must_have, must_not in cases:
+        assert send() is True
+        html = sent["html"]
+        for marker in ("border-top:5px solid", "Xin chào", "Cần hỗ trợ?", "Email tự động từ", *must_have):
+            assert marker in html, (sent["subject"], marker)
+        for raw in must_not:
+            assert raw not in html, (sent["subject"], raw)
+
+    html = email.render_template("topup_confirmed.html", **email.context_base("A"), amount="70.000 VNĐ",
+                                 balance="120.000 VNĐ")
+    assert "XÁC NHẬN NẠP TIỀN" in html and "120.000 VNĐ" in html

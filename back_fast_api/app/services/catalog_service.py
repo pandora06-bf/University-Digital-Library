@@ -24,6 +24,7 @@ def get_catalog_tree_service(db: Session) -> Dict[str, Any]:
     subjects = db.scalars(select(Subject).order_by(Subject.subject_code)).all()
     categories = db.scalars(select(Category).order_by(Category.id.asc())).all()
     books = db.scalars(select(Book).where(Book.is_active.is_(True))).all()
+    active_category_ids = {b.category_id for b in books if b.category_id is not None}
 
     subject_tree = []
     for subj in subjects:
@@ -47,6 +48,11 @@ def get_catalog_tree_service(db: Session) -> Dict[str, Any]:
 
     return {
         "subjects": subject_tree,
+        "categories": [
+            {"id": c.id, "category_name": c.category_name}
+            for c in categories
+            if c.id in active_category_ids
+        ],
         "available_book_types": ["PRINTED", "EBOOK"],
         "attributes": [
             {"code": code, "label": label, "count": sum(1 for b in books if b.book_attribute == code)}

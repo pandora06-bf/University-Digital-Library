@@ -53,7 +53,10 @@ const toBook = (data) => {
 
 // Backend trả cây môn học, mỗi môn kèm danh sách thể loại (trùng nhau giữa các môn); MSW trả mảng phẳng.
 const toCategories = (data) => {
-  const list = Array.isArray(data) ? data : (data.subjects ?? []).flatMap((subject) => subject.categories ?? []);
+  const list = Array.isArray(data)
+    ? data
+    : ((data.categories?.length ? data.categories : null)
+      ?? (data.subjects ?? []).flatMap((subject) => subject.categories ?? []));
   const unique = new Map(list.map((category) => [category.id, { id: category.id, name: category.category_name }]));
   return [...unique.values()].sort((a, b) => a.name.localeCompare(b.name, 'vi'));
 };
