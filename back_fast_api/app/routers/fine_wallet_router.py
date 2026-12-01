@@ -11,7 +11,8 @@ def pay(tasks: BackgroundTasks, user=Depends(get_current_user), db: Session = De
     try:
         result = pay_all_fines(db, user.user_code)
         db.commit()
-        tasks.add_task(send_fine_paid, user.email, user.full_name, result["amount_paid"], result["balance_after"])
+        tasks.add_task(send_fine_paid, user.email, user.full_name, result["amount_paid"],
+                       result["balance_after"], "WALLET")
         return result
     except Exception:
         db.rollback()

@@ -214,7 +214,7 @@ def vn_date(value):
 
 
 def vn_slot(slot):
-    """'14:00:00-16:00:00' -> '14:00 – 16:00'."""
+    """'14:00:00-16:00:00' -> '14:00 - 16:00'."""
     parts = [p.strip()[:5] for p in str(slot).split("-")]
     return " – ".join(parts) if len(parts) == 2 else str(slot)
 
@@ -264,9 +264,15 @@ def send_topup_confirmed(
             db.close()
     return sent
 
-def send_fine_paid(recipient, user_name, amount, balance):
+def send_fine_paid(recipient, user_name, amount, balance, payment_method="WALLET"):
     context = context_base(user_name)
-    context.update(amount=money(amount), balance=money(balance))
+    payment_method_label = "Thanh toán bằng tài khoản dịch vụ" if payment_method == "WALLET" \
+                           else "Thanh toán trực tiếp tại quầy"
+    context.update(
+        amount=money(amount),
+        balance=money(balance) if payment_method == "WALLET" else None,
+        payment_method=payment_method_label,
+    )
     return send_sync(recipient, 'Thư viện - Xác nhận trả phạt', 'fine_paid.html', context)
 
 def send_support_reply(recipient, user_name, ticket_id, summary, reply):
