@@ -214,7 +214,7 @@ def vn_date(value):
 
 
 def vn_slot(slot):
-    """'14:00:00-16:00:00' -> '14:00 – 16:00'."""
+    """'14:00:00-16:00:00' -> '14:00 - 16:00'."""
     parts = [p.strip()[:5] for p in str(slot).split("-")]
     return " – ".join(parts) if len(parts) == 2 else str(slot)
 
