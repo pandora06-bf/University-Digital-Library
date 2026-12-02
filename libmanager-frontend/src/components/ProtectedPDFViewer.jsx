@@ -22,6 +22,19 @@ export default function ProtectedPDFViewer({ session, onBorrow, onReturn, busy =
   const locked = expired || failure === 'forbidden' || session.access === 'locked';
   const preview = session.access === 'preview';
   const allowedPages = preview ? Math.min(pages, previewLimit(session.previewPages)) : pages;
+  // Ô nhập số trang: gõ rồi Enter (hoặc bấm ra ngoài) để nhảy trang; Esc để hủy.
+  // pageDraft = chữ đang gõ (null khi không gõ thì ô hiện đúng trang hiện tại).
+  const [pageDraft, setPageDraft] = useState(null);
+  const goToPage = () => {
+    const target = Number.parseInt(pageDraft ?? '', 10);
+    setPageDraft(null);
+    if (!Number.isFinite(target) || allowedPages < 1) return;
+    setPage(Math.min(Math.max(target, 1), allowedPages));  // ngoài khoảng thì kéo về trang hợp lệ gần nhất
+  };
+  const handlePageKey = (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); }
+    if (event.key === 'Escape') { setPageDraft(null); event.currentTarget.blur(); }
+  };
 
   useEffect(() => {
     const updateTime = () => setNow(Date.now());
@@ -64,7 +77,22 @@ export default function ProtectedPDFViewer({ session, onBorrow, onReturn, busy =
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center rounded-xl border border-slate-700 px-1 py-1">
               <button type="button" aria-label="Trang trước" disabled={locked || page <= 1} onClick={() => setPage((value) => value - 1)} className="p-2 disabled:opacity-30"><ChevronLeft className="w-4 h-4" /></button>
-              <span aria-live="polite" className="text-xs px-2">{locked ? '—' : pages ? `${page} / ${allowedPages}` : 'Đang tải…'}</span>
+              {locked || !pages ? <span aria-live="polite" className="text-xs px-2">{locked ? '—' : 'Đang tải…'}</span> : (
+                <span className="flex items-center gap-1 px-1 text-xs">
+                  <input
+                    type="text" inputMode="numeric" autoComplete="off" value={pageDraft ?? String(page)}
+                    aria-label={`Số trang, từ 1 đến ${allowedPages}. Gõ số rồi nhấn Enter để chuyển trang`}
+                    title="Gõ số trang rồi nhấn Enter"
+                    onChange={(event) => setPageDraft(event.target.value.replace(/\D/g, '').slice(0, 5))}
+                    onFocus={(event) => event.target.select()}
+                    onBlur={goToPage} onKeyDown={handlePageKey}
+                    style={{ width: `${Math.max(2, String(allowedPages).length) + 2}ch` }}
+                    className="select-text rounded-md border border-slate-600 bg-slate-800 py-1 text-center text-slate-100 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/40"
+                  />
+                  <span aria-hidden="true" className="text-slate-400">/ {allowedPages}</span>
+                  <span aria-live="polite" className="sr-only">{`Trang ${page} trên ${allowedPages}`}</span>
+                </span>
+              )}
               <button type="button" aria-label="Trang sau" disabled={locked || !pages || page >= allowedPages} onClick={() => setPage((value) => value + 1)} className="p-2 disabled:opacity-30"><ChevronRight className="w-4 h-4" /></button>
             </div>
             <div className="flex items-center rounded-xl border border-slate-700 px-1 py-1">
