@@ -407,10 +407,11 @@ def seed_database():
 
         # ── 4. Rooms ────────────────────────────────────────────────────────
         ROOM_DEFS = [
-            {"room_name": "Phòng học nhóm 01", "capacity": 6,  "floor": "1"},
-            {"room_name": "Phòng học nhóm 02", "capacity": 8,  "floor": "2"},
-            {"room_name": "Phòng học nhóm 03", "capacity": 10, "floor": "3"},
-            {"room_name": "Phòng hội thảo 04", "capacity": 20, "floor": "4"},
+            # Giá mỗi khung 2 giờ tăng theo sức chứa của phòng.
+            {"room_name": "Phòng học nhóm 01", "capacity": 6,  "floor": "1", "price": 20_000},
+            {"room_name": "Phòng học nhóm 02", "capacity": 8,  "floor": "2", "price": 60_000},
+            {"room_name": "Phòng học nhóm 03", "capacity": 10, "floor": "3", "price": 100_000},
+            {"room_name": "Phòng hội thảo 04", "capacity": 20, "floor": "4", "price": 200_000},
         ]
         rooms = []
         for rd in ROOM_DEFS:
@@ -421,6 +422,7 @@ def seed_database():
                 capacity=rd["capacity"],
                 room_type="STUDY",
                 floor=rd["floor"],
+                price_per_slot=rd["price"],
                 is_active=True,
             )
             rooms.append(r)
@@ -630,10 +632,10 @@ def _seed_wallet_data(db, now):
         ("52400001", "TOPUP", 200_000, "PAY-001-B", "Nạp tiền đã đối soát", -6),
         ("52400001", "BOOKING_PAYMENT", -20_000, "RB-001", "Thanh toán đặt phòng đã hoàn tất", -2),
         ("52400003", "TOPUP", 150_000, "PAY-003-A", "Nạp tiền đã đối soát", -8),
-        ("52400003", "BOOKING_PAYMENT", -30_000, "RB-002", "Thanh toán đặt phòng đang sử dụng", -0.04),
+        ("52400003", "BOOKING_PAYMENT", -60_000, "RB-002", "Thanh toán đặt phòng đang sử dụng", -0.04),
         ("GV0004", "TOPUP", 30_000, "PAY-004-A", "Nạp tiền để thanh toán đặt phòng", -5),
-        ("GV0004", "BOOKING_PAYMENT", -30_000, "RB-004", "Thanh toán trước khi hủy", -4),
-        ("GV0004", "REFUND", 30_000, "RB-004", "Hoàn tiền lượt đặt đã hủy", -3),
+        ("GV0004", "BOOKING_PAYMENT", -20_000, "RB-004", "Thanh toán trước khi hủy", -4),
+        ("GV0004", "REFUND", 20_000, "RB-004", "Hoàn tiền lượt đặt đã hủy", -3),
         ("52400005", "TOPUP", 50_000, "PAY-005-A", "Nạp tiền đã đối soát", -4),
         ("52400011", "TOPUP", 100_000, "PAY-011-A", "Nạp tiền đã đối soát", -5),
         ("52400011", "FINE_PAYMENT", -50_000, "FINE-PAID-011", "Thanh toán đủ khoản phạt mẫu", -0.5),

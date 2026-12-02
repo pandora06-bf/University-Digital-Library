@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.database import SessionLocal
 from app.models.room import Room, RoomBooking
 from app.models.user import Account, User
+from app.models.wallet import WalletTxn
 from app.services import wallet_service as ws
 
 log = logging.getLogger(__name__)
@@ -96,9 +97,15 @@ def cancel(db: Session, user_code: str, booking_id: int):
         raise HTTPException(409, 'Phải hủy trước giờ bắt đầu ít nhất một giờ')
     booking.status = 'CANCELLED'
     db.flush()
-    # Hủy chỉ được phép khi còn >=1 giờ (chốt chặn ở trên) nên luôn hoàn 100%.
+    # Hủy chỉ được phép khi còn >=1 giờ (chốt chặn ở trên) nên luôn hoàn 100% SỐ ĐÃ TRẢ.
+    # Lấy từ giao dịch thanh toán của lượt đặt, không lấy giá phòng hiện tại: thư viện có thể
+    # đổi giá sau khi bạn đọc đã đặt, hoàn theo giá mới sẽ hoàn thừa hoặc thiếu.
     room = db.get(Room, booking.room_id)
-    ws.credit(db, user_code, room.price_per_slot, TXN_REFUND, reference_id=str(booking.id),
+    paid = -sum(db.scalars(select(WalletTxn.amount).where(
+        WalletTxn.reference_id == str(booking.id), WalletTxn.txn_type == TXN_BOOKING_PAYMENT,
+        WalletTxn.user_code == user_code)).all())
+    refund = paid if paid > 0 else room.price_per_slot  # lượt đặt cũ không có giao dịch: theo giá phòng
+    ws.credit(db, user_code, refund, TXN_REFUND, reference_id=str(booking.id),
               description=f"Hoàn tiền hủy đặt phòng {room.room_name} ngày {booking.booking_date}")
     return booking
 

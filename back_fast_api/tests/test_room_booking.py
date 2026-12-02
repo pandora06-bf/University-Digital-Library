@@ -68,6 +68,22 @@ def test_cancel_at_least_1h_before_refunds_full(db_session, test_account, monkey
     assert ws.get_balance(db_session, USER) == 20_000
 
 
+def test_cancel_refunds_amount_paid_even_after_price_change(db_session, test_account, monkeypatch):
+    """Thư viện đổi giá phòng sau khi đã đặt: hủy phải hoàn đúng số đã trả, không theo giá mới."""
+    _fix_now(monkeypatch)
+    room = _make_room(db_session, price=20_000)
+    ws.credit(db_session, USER, 20_000, "TOPUP")
+    booking = svc.reserve(db_session, USER, room.id, ANCHOR.date(),
+                          (ANCHOR + timedelta(hours=3)).time(), (ANCHOR + timedelta(hours=5)).time())
+    db_session.commit()
+    room.price_per_slot = 200_000
+    db_session.commit()
+
+    svc.cancel(db_session, USER, booking.id)
+    db_session.commit()
+    assert ws.get_balance(db_session, USER) == 20_000
+
+
 def test_cancel_less_than_1h_before_is_blocked_no_refund(db_session, test_account, monkeypatch):
     room = _make_room(db_session, price=20_000)
     ws.credit(db_session, USER, 20_000, "TOPUP")
